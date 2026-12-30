@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.3.1-2ea44f?style=flat-square" alt="v1.3.1" /></a>
+  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.3.2-2ea44f?style=flat-square" alt="v1.3.2" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
   <img src="https://img.shields.io/badge/Niagara_Runtime_Authoring-100%25_Covered-f59e0b?style=flat-square" alt="100% Covered" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
@@ -160,10 +160,11 @@ Exposed identically to **MCP**, **Python**, and **Blueprint** (full reference in
 | **Verify & Diff** | `Compile` (`bWaitForGPUShaders`), `Diff` |
 | **Git Mirror** | `ExportToFile`, `ImportFromFile`, `SyncFolderToDisk`, `SetDiskSyncOptions` |
 
-## Battle-Tested Across Real UE Versions (`v1.3.1`)
+## Battle-Tested Across Real UE Versions (`v1.3.2`)
 
-Every scenario below is verified automatically on real **UE 5.3, UE 5.8, and UE 5.9** installations (**12 / 12 Automation Tests passing per engine across both `NiagaraDslBackend_Compat` and `NiagaraDslBackend_UE59`, `0` errors**; standalone `RunUAT BuildPlugin` packaging & `-StrictIncludes` verified across UE 5.3, UE 5.7, UE 5.8, and UE 5.9):
+Every scenario below is verified automatically on real **UE 5.8 and UE 5.9** installations (**13 / 13 Automation Tests passing per engine across both `NiagaraDslBackend_Compat` and `NiagaraDslBackend_UE59`, `0` errors**; UE 5.3 compat suite, standalone `RunUAT BuildPlugin` packaging & `-StrictIncludes` verified across UE 5.3, UE 5.7, UE 5.8, and UE 5.9):
 
+- **Zero-Drift Multi-Generation Rebuild & Canonical 2D Node Ordering (`v1.3.2`)** — Verifies that synthetic `UNiagaraNodeAssignment` (`set-params`) internal `SetVariables_<GUID>` scripts never leak into `(scratch-pad ...)` or accumulate across repeated blank-System rebuild generations (0 leaked scratch pads, 0 spurious warnings, byte-identical output across 4 generations), and verifies canvas-layout-independent canonical 2D node sorting across hand-arranged vs. rebuilt scripts.
 - **Production Hardening Regressions (`v1.3.1`)** — Verifies canonical cross-session type names for `FNiagaraTypeDefinitionHandle` / `FNiagaraTypeDefinition` (zero volatile `RegisteredTypeIndex` serialization, aligned across UE 5.3–5.9), real GPU compute shader (`FNiagaraShader`) error detection and HLSL diagnostics surfacing, standalone GPU-only `UNiagaraScript` validation with `:virtual-includes` / `:absolute-includes` shader headers & DI `FunctionCall` Exec/variadic pin fidelity, and automatic remapping of emitter-private `ScratchPads` / `ParentScratchPads` with real `UPackage::Save` verification.
 
 - **Full System Round-Trip & Safety Rollback** — Creates a complete system from scratch (User variables, nested Dynamic Inputs, inline HLSL, cubic float curves, HDR color curves, renderers), verifies **byte-for-byte identical Read → Write round-trip**, applies surgical edits, and confirms invalid nodes roll back cleanly without dirtying the asset.

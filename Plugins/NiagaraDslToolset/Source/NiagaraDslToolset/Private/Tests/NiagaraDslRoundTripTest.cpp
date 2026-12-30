@@ -2173,6 +2173,193 @@ TestGrid.GetNumCells(W, H);
 
 		return true;
 	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase9SetParamsDriftAndCanonicalOrderTest,
+		"NiagaraDsl.Phase9_SetParamsNoScratchPadDriftAndCanonicalNodeOrder",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase9SetParamsDriftAndCanonicalOrderTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Short);
+		const FString Folder = TEXT("/Game/Tests");
+
+		// 1. Multi-generation fresh-System rebuild with multiple (set-params ...) + real (scratch-pad ...) + GPU sim-stages.
+		// Synthetic UNiagaraNodeAssignment `SetVariables_<GUID>` scripts must NEVER leak into (scratch-pad ...) or accumulate across rebuilds.
+		const FString Gen0Name = FString::Printf(TEXT("NS_P9_Gen0_%s"), *Suffix);
+		const FString Gen0Path = UNiagaraDslToolset::CreateSystem(Gen0Name, Folder);
+		if (!TestFalse(TEXT("CreateSystem Gen0 must succeed"), Gen0Path.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString SeedDsl = TEXT(R"NDSL(
+(system `$system`
+  (stage `SystemUpdate`
+    (module `SystemState` :script "/Niagara/Modules/System/SystemState.SystemState")))
+
+(scratch-pad `UserKernel` :supported-usage 128
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1` (pin `Emitter.GridVal` :type "Float")))
+  (bind `hlsl_1` (`CustomHlsl` :title "UserStep" :script-usage "Module" :code "OutVal = InVal + 1.0;"
+    (pin `MapIn` :dir "in" :type "ParameterMap" :value `in_1`)
+    (pin `InVal` :dir "in" :type "Float" :value `get_1.Emitter.GridVal`)
+    (pin `MapOut` :dir "out" :type "ParameterMap")
+    (pin `OutVal` :dir "out" :type "Float")))
+  (bind `set_1` (`MapSet` :in `hlsl_1.MapOut`
+    (pin `Particles.Accum` :type "Float" :value `hlsl_1.OutVal`)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(emitter `SimEmitter`
+  (settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")
+  (stage `EmitterSpawn`
+    (set-params
+      (set `Emitter.GridVal` :type "Float" :value 2.5)))
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 10.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime` 1.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (set-params
+      (set `Particles.LocalScratch` :type "Float" :value 3.0)))
+  (sim-stage `StageAssign` :`IterationSource` "Particles" :`NumIterations` 1
+    (set-params
+      (set `Transient.StageTemp` :type "Float" :value 4.0)))
+  (sim-stage `StageKernel` :`IterationSource` "Particles" :`NumIterations` 1
+    (module `UserKernel` :script "scratch-pad/UserKernel"))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL");
+
+		FGraphDslWriteResult W0 = UNiagaraDslToolset::Write(Gen0Path, SeedDsl, TEXT(""));
+		TestFalse(TEXT("Write Gen0 must succeed"), W0.Revision.IsEmpty());
+
+		FGraphDslReadResult R0 = UNiagaraDslToolset::Read(Gen0Path, TEXT(""));
+		TestTrue(TEXT("Gen0 DSL must contain real user scratch-pad UserKernel"), R0.Dsl.Contains(TEXT("(scratch-pad `UserKernel`")));
+		TestFalse(TEXT("Gen0 DSL must NOT leak synthetic SetVariables_ scratch-pads"), R0.Dsl.Contains(TEXT("SetVariables_")));
+
+		auto CountSubstrings = [](const FString& Haystack, const FString& Needle) -> int32
+		{
+			int32 Count = 0;
+			int32 Pos = 0;
+			while ((Pos = Haystack.Find(Needle, ESearchCase::CaseSensitive, ESearchDir::FromStart, Pos)) != INDEX_NONE)
+			{
+				++Count;
+				Pos += Needle.Len();
+			}
+			return Count;
+		};
+		TestEqual(TEXT("Gen0 must emit exactly 1 (scratch-pad ...)"), CountSubstrings(R0.Dsl, TEXT("(scratch-pad ")), 1);
+		TestEqual(TEXT("Gen0 must preserve all 3 (set-params ...)"), CountSubstrings(R0.Dsl, TEXT("(set-params")), 3);
+
+		FString PrevDsl = R0.Dsl;
+		FString LastPath = Gen0Path;
+		for (int32 Gen = 1; Gen <= 3; ++Gen)
+		{
+			const FString GenName = FString::Printf(TEXT("NS_P9_Gen%d_%s"), Gen, *Suffix);
+			const FString GenPath = UNiagaraDslToolset::CreateSystem(GenName, Folder);
+			if (!TestFalse(FString::Printf(TEXT("CreateSystem Gen%d must succeed"), Gen), GenPath.IsEmpty()))
+			{
+				return false;
+			}
+
+			FGraphDslWriteResult WGen = UNiagaraDslToolset::Write(GenPath, PrevDsl, TEXT(""));
+			TestFalse(FString::Printf(TEXT("Write Gen%d must succeed"), Gen), WGen.Revision.IsEmpty());
+			for (const FString& Warn : WGen.Warnings)
+			{
+				TestFalse(FString::Printf(TEXT("Gen%d Write must not warn about synthetic SetVariables_ scratch-pad: %s"), Gen, *Warn),
+					Warn.Contains(TEXT("SetVariables_")));
+			}
+
+			FGraphDslReadResult RGen = UNiagaraDslToolset::Read(GenPath, TEXT(""));
+			TestFalse(FString::Printf(TEXT("Gen%d Read must NOT contain SetVariables_"), Gen), RGen.Dsl.Contains(TEXT("SetVariables_")));
+			TestEqual(FString::Printf(TEXT("Gen%d must stay at exactly 1 (scratch-pad ...)"), Gen), CountSubstrings(RGen.Dsl, TEXT("(scratch-pad ")), 1);
+			TestEqual(FString::Printf(TEXT("Gen%d Read must match Gen0 byte-for-byte with zero drift"), Gen), RGen.Dsl, R0.Dsl);
+
+			if (UNiagaraSystem* GenSys = LoadObject<UNiagaraSystem>(nullptr, *GenPath))
+			{
+#if WITH_EDITORONLY_DATA
+				TestEqual(FString::Printf(TEXT("Gen%d System.ScratchPadScripts count must stay 1"), Gen), GenSys->ScratchPadScripts.Num(), 1);
+#endif
+			}
+			PrevDsl = RGen.Dsl;
+			LastPath = GenPath;
+		}
+
+		FNiagaraDslCompileResult CompLast = UNiagaraDslToolset::Compile(LastPath, /*bWaitForGPUShaders=*/false, /*bForce=*/true);
+		TestTrue(FString::Printf(TEXT("Gen3 rebuilt system must compile cleanly (Errors: %s)"), *FString::Join(CompLast.Errors, TEXT("; "))), CompLast.bSuccess);
+
+		// 2. Canvas-layout-independent canonical 2D node ordering:
+		// A standalone script containing an Input, MapGet, and a zero-input CustomHlsl must emit identical
+		// node order before and after rebuilding from a blank script, even when canvas X/Y positions are scrambled.
+		const FString SrcModName = FString::Printf(TEXT("NM_P9_OrderSrc_%s"), *Suffix);
+		const FString DstModName = FString::Printf(TEXT("NM_P9_OrderDst_%s"), *Suffix);
+		const FString SrcModPath = UNiagaraDslToolset::CreateScript(SrcModName, Folder, TEXT("Module"));
+		const FString DstModPath = UNiagaraDslToolset::CreateScript(DstModName, Folder, TEXT("Module"));
+		if (!TestFalse(TEXT("CreateScript OrderSrc must succeed"), SrcModPath.IsEmpty())
+			|| !TestFalse(TEXT("CreateScript OrderDst must succeed"), DstModPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString ModDsl = FString::Printf(TEXT(R"NDSL(
+(script `%s` :usage "Module"
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1` (pin `Module.Scale` :type "Float")))
+  (bind `hlsl_1` (`CustomHlsl` :title "ZeroInputIndex" :script-usage "Module" :code "OutIdx = 7;"
+    (pin `OutIdx` :dir "out" :type "Int32")))
+  (bind `hlsl_2` (`CustomHlsl` :title "CombineStep" :script-usage "Module" :code "OutVal = Scale * float(Idx);"
+    (pin `MapIn` :dir "in" :type "ParameterMap" :value `in_1`)
+    (pin `Scale` :dir "in" :type "Float" :value `get_1.Module.Scale`)
+    (pin `Idx` :dir "in" :type "Int32" :value `hlsl_1.OutIdx`)
+    (pin `MapOut` :dir "out" :type "ParameterMap")
+    (pin `OutVal` :dir "out" :type "Float")))
+  (bind `set_1` (`MapSet` :in `hlsl_2.MapOut`
+    (pin `Particles.OrderOut` :type "Float" :value `hlsl_2.OutVal`)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
+)NDSL"), *SrcModName);
+
+		FGraphDslWriteResult WModSrc = UNiagaraDslToolset::Write(SrcModPath, ModDsl, TEXT(""));
+		TestFalse(TEXT("Write OrderSrc must succeed"), WModSrc.Revision.IsEmpty());
+
+		// Deliberately scramble canvas coordinates so zero-input CustomHlsl sits far left of InputMap.
+		if (UNiagaraScript* SrcScript = LoadObject<UNiagaraScript>(nullptr, *SrcModPath))
+		{
+			if (UNiagaraScriptSource* SrcSource = Cast<UNiagaraScriptSource>(SrcScript->GetLatestSource()))
+			{
+				if (UNiagaraGraph* Graph = SrcSource->NodeGraph)
+				{
+					const int32 NumNodes = Graph->Nodes.Num();
+					for (int32 i = 0; i < NumNodes; ++i)
+					{
+						if (UEdGraphNode* Node = Graph->Nodes[i])
+						{
+							Node->NodePosX = (NumNodes - i) * 500;
+							Node->NodePosY = (NumNodes - i) * 300;
+						}
+					}
+				}
+			}
+		}
+
+		FGraphDslReadResult ModR1 = UNiagaraDslToolset::Read(SrcModPath, TEXT(""));
+		const int32 PosIn = ModR1.Dsl.Find(TEXT("(bind `in_1`"));
+		const int32 PosGet = ModR1.Dsl.Find(TEXT("(bind `get_1`"));
+		const int32 PosHlsl = ModR1.Dsl.Find(TEXT("(bind `hlsl_1`"));
+		TestTrue(TEXT("Canonical order must place Input before MapGet"), PosIn != INDEX_NONE && PosGet != INDEX_NONE && PosIn < PosGet);
+		TestTrue(TEXT("Canonical order must place MapGet before zero-input CustomHlsl"), PosHlsl != INDEX_NONE && PosGet < PosHlsl);
+
+		const FString RebuiltModDsl = ModR1.Dsl.Replace(*SrcModName, *DstModName);
+		FGraphDslWriteResult WModDst = UNiagaraDslToolset::Write(DstModPath, RebuiltModDsl, TEXT(""));
+		TestFalse(TEXT("Write OrderDst from scrambled source must succeed"), WModDst.Revision.IsEmpty());
+
+		FGraphDslReadResult ModR2 = UNiagaraDslToolset::Read(DstModPath, TEXT(""));
+		TestEqual(TEXT("Rebuilt standalone script must match scrambled source byte-for-byte"), ModR2.Dsl, RebuiltModDsl);
+
+		return true;
+	}
 }
 
 #endif

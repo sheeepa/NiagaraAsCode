@@ -4,6 +4,7 @@
 #include "NiagaraDslComments.h"
 #include "NiagaraDslErrorCodes.h"
 #include "NiagaraDslValueCodec.h"
+#include "Algo/StableSort.h"
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraphSchema_Niagara.h"
 #include "GraphDsl/DslNames.h"
@@ -16,6 +17,7 @@
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraGraph.h"
 #include "NiagaraNode.h"
+#include "NiagaraNodeAssignment.h"
 #include "NiagaraNodeCustomHlsl.h"
 #include "NiagaraNodeFunctionCall.h"
 #include "NiagaraNodeInput.h"
@@ -651,7 +653,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			}
 		}
 
-		// Deterministic topological sort of graph nodes (excluding reroutes).
+		// Deterministic, canvas-layout-independent topological sort of graph nodes (excluding reroutes).
 		void SortGraphNodesDeterministically(const UNiagaraGraph& Graph, TArray<UNiagaraNode*>& OutOrdered)
 		{
 			OutOrdered.Reset();
@@ -667,13 +669,86 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				}
 			}
 
-			auto TieBreakLess = [](const UNiagaraNode& A, const UNiagaraNode& B)
+			auto NodeKindRank = [](const UNiagaraNode& Node) -> int32
 			{
-				if (A.NodePosX != B.NodePosX) return A.NodePosX < B.NodePosX;
-				if (A.NodePosY != B.NodePosY) return A.NodePosY < B.NodePosY;
+				if (Node.IsA<UNiagaraNodeInput>()) return 0;
+				if (IsNodeClassNamed(&Node, TEXT("NiagaraNodeParameterMapGet"))) return 1;
+				if (IsNodeClassNamed(&Node, TEXT("NiagaraNodeParameterMapSet"))) return 3;
+				if (Node.IsA<UNiagaraNodeOutput>()) return 4;
+				return 2;
+			};
+
+			// Build a semantic, layout-independent key per node so hand-arranged UE graphs and
+			// freshly lowered/auto-laid-out graphs serialize in identical canonical order.
+			TMap<const UNiagaraNode*, FString> SemanticKeys;
+			SemanticKeys.Reserve(AllNodes.Num());
+			for (UNiagaraNode* N : AllNodes)
+			{
+				FString Key;
+				if (const UNiagaraNodeInput* InNode = Cast<UNiagaraNodeInput>(N))
+				{
+					Key = FString::Printf(TEXT("%s|%s"), *InNode->Input.GetName().ToString(), *InputUsageToString(InNode->Usage));
+				}
+				else if (const UNiagaraNodeCustomHlsl* HlslNode = Cast<UNiagaraNodeCustomHlsl>(N))
+				{
+					Key = FString::Printf(TEXT("%s|%s"), *HlslNode->GetNodeTitle(ENodeTitleType::ListView).ToString(), *ReadCustomHlslCode(*HlslNode));
+				}
+				else if (const UNiagaraNodeFunctionCall* CallNode = Cast<UNiagaraNodeFunctionCall>(N))
+				{
+					const FString FuncName = CallNode->FunctionScript
+						? CallNode->FunctionScript->GetName()
+						: CallNode->Signature.Name.ToString();
+					Key = FString::Printf(TEXT("%s|%s"), *FuncName, *CallNode->GetNodeTitle(ENodeTitleType::ListView).ToString());
+				}
+				else if (const UNiagaraNodeOp* OpNode = Cast<UNiagaraNodeOp>(N))
+				{
+					Key = OpNode->OpName.ToString();
+				}
+				else
+				{
+					Key = N->GetNodeTitle(ENodeTitleType::ListView).ToString();
+				}
+
+				for (UEdGraphPin* Pin : N->Pins)
+				{
+					if (!Pin || Pin->Direction != EGPD_Input || IsDynamicAddPin(Pin))
+					{
+						continue;
+					}
+					Key += TEXT("|");
+					Key += Pin->PinName.ToString();
+					Key += TEXT("=");
+					if (UEdGraphPin* Src = TraceThroughReroutes(Pin))
+					{
+						Key += Src->PinName.ToString();
+					}
+					else
+					{
+						Key += Pin->DefaultValue;
+					}
+				}
+				SemanticKeys.Add(N, MoveTemp(Key));
+			}
+
+			auto TieBreakLess = [&](const UNiagaraNode& A, const UNiagaraNode& B)
+			{
+				const int32 RankA = NodeKindRank(A);
+				const int32 RankB = NodeKindRank(B);
+				if (RankA != RankB) return RankA < RankB;
+
 				const int32 CmpCls = A.GetClass()->GetName().Compare(B.GetClass()->GetName());
 				if (CmpCls != 0) return CmpCls < 0;
-				return A.GetNodeTitle(ENodeTitleType::ListView).ToString() < B.GetNodeTitle(ENodeTitleType::ListView).ToString();
+
+				const FString* KeyA = SemanticKeys.Find(&A);
+				const FString* KeyB = SemanticKeys.Find(&B);
+				if (KeyA && KeyB)
+				{
+					const int32 CmpKey = KeyA->Compare(*KeyB, ESearchCase::CaseSensitive);
+					if (CmpKey != 0) return CmpKey < 0;
+				}
+
+				if (A.NodePosX != B.NodePosX) return A.NodePosX < B.NodePosX;
+				return A.NodePosY < B.NodePosY;
 			};
 
 			TMap<UNiagaraNode*, int32> InDegree;
@@ -713,7 +788,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					Ready.Add(N);
 				}
 			}
-			Ready.Sort([&](const UNiagaraNode& A, const UNiagaraNode& B) { return TieBreakLess(A, B); });
+			Algo::StableSort(Ready, [&](const UNiagaraNode* A, const UNiagaraNode* B) { return TieBreakLess(*A, *B); });
 
 			TSet<UNiagaraNode*> Emitted;
 			while (Ready.Num() > 0)
@@ -733,7 +808,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 							Ready.Add(Dep);
 						}
 					}
-					Ready.Sort([&](const UNiagaraNode& A, const UNiagaraNode& B) { return TieBreakLess(A, B); });
+					Algo::StableSort(Ready, [&](const UNiagaraNode* A, const UNiagaraNode* B) { return TieBreakLess(*A, *B); });
 				}
 			}
 
@@ -746,7 +821,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					Remainder.Add(N);
 				}
 			}
-			Remainder.Sort([&](const UNiagaraNode& A, const UNiagaraNode& B) { return TieBreakLess(A, B); });
+			Algo::StableSort(Remainder, [&](const UNiagaraNode* A, const UNiagaraNode* B) { return TieBreakLess(*A, *B); });
 			OutOrdered.Append(Remainder);
 		}
 
@@ -977,9 +1052,18 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				Node->NodePosY = Row * 220;
 			}
 		}
+		bool IsSyntheticNodeOwnedScript(const UNiagaraScript* Script)
+		{
+			// UNiagaraNodeAssignment (`set-params`) synthesizes a private node-owned UNiagaraScript
+			// (`SetVariables_<NodeGuid>`) whose outer is the assignment node itself. It is already
+			// serialized declaratively by `(set-params ...)` and regenerated on Lower — never expose
+			// it as a user `(scratch-pad ...)`.
+			return Script && Script->GetTypedOuter<UNiagaraNodeAssignment>() != nullptr;
+		}
+
 		bool IsPrivateEmbeddedScript(const UNiagaraSystem& ContextSystem, const UNiagaraScript* Script)
 		{
-			if (!Script)
+			if (!Script || IsSyntheticNodeOwnedScript(Script))
 			{
 				return false;
 			}
@@ -1043,7 +1127,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 
 		auto AddCandidate = [&](UNiagaraScript* Script, const FString& OwnerHint)
 		{
-			if (!Script || SeenScripts.Contains(Script))
+			if (!Script || SeenScripts.Contains(Script) || IsSyntheticNodeOwnedScript(Script))
 			{
 				return;
 			}
@@ -1124,6 +1208,13 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			if (!Graph) continue;
 			for (const UEdGraphNode* Node : Graph->Nodes)
 			{
+				// Skip UNiagaraNodeAssignment (`set-params`) and UNiagaraNodeCustomHlsl (`hlsl`): both
+				// derive from UNiagaraNodeFunctionCall, and UNiagaraNodeAssignment owns an internal
+				// synthetic `SetVariables_<GUID>` script that must never be collected as a scratch pad.
+				if (!Node || Node->IsA<UNiagaraNodeAssignment>() || Node->IsA<UNiagaraNodeCustomHlsl>())
+				{
+					continue;
+				}
 				if (const UNiagaraNodeFunctionCall* CallNode = Cast<UNiagaraNodeFunctionCall>(Node))
 				{
 					UNiagaraScript* Called = CallNode->FunctionScript;
