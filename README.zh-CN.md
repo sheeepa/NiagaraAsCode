@@ -29,6 +29,9 @@
 - **Git 原生审查**：UE 保存资产时自动更新硬盘上的确定性 UTF-8 `.ndsl` 镜像文件，支持 PR 逐行 Diff（另可选开启硬盘反向监听热同步）。
 - **永久 `;` 注释**：直接写入 UE 编辑器元数据（`NodeComment` / `StackNote` / `ScriptMetaData`），不进入编译产物，历经读写保存不丢失。
 
+> [!NOTE]
+> **引擎版本兼容：** `v1.0.0` 基于 UE 5.9 原生 `GraphDsl` 与内置 MCP 构建，目前支持 **Unreal Engine 5.9+**。**兼容早期 UE 5 版本的开发计划正在推进中，很快上线。**
+
 ## 代码示例
 
 以下为 UE 5.9 实机导出的真实系统（[`NS_Gym_Sparks.ndsl`](./NiagaraDsl/FeatureGym/NS_Gym_Sparks.ndsl)）：

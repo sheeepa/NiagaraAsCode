@@ -29,6 +29,9 @@ Built directly on Epic's UE 5.9 `GraphDsl`, `ToolsetRegistry`, and built-in `Mod
 - **Git-ready `.ndsl` mirrors** — saving in UE automatically updates a deterministic UTF-8 `.ndsl` file on disk for line-by-line PR review (optional live disk watcher included).
 - **Persistent `;` comments** — stored in UE editor metadata (`NodeComment` / `StackNote` / `ScriptMetaData`) with zero compiled bytecode impact.
 
+> [!NOTE]
+> **Engine Compatibility:** `v1.0.0` targets **Unreal Engine 5.9+** via Epic's native `GraphDsl` and built-in MCP. Support for **earlier UE 5 versions** is actively in development and coming soon.
+
 ## Example
 
 Real UE 5.9 output from [`NS_Gym_Sparks.ndsl`](./NiagaraDsl/FeatureGym/NS_Gym_Sparks.ndsl):
