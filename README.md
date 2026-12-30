@@ -109,6 +109,19 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 Explore all 9 live Feature Gym examples in [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/) — events, Stateless emitters, `StaticSwitch` modules, and parent-child emitter inheritance.
 
+## Beyond Text Conversion: Built for Real-World AI Workflows
+
+Turning `.uasset` into text is only half the battle — NiagaraAsCode ships practical engineering guardrails purpose-built for autonomous AI editing on large production VFX projects:
+
+| Capability | What It Does | Real-World Problem Solved |
+|---|---|---|
+| **Large-Asset Outline & Sub-Scopes** | `ReadOutline(maxStringChars=160 \| 0)` truncates oversized inline `(hlsl "...")` / `:code` blocks while returning the **real canonical `Revision`** usable directly by `Edit`; fine-grained scopes target individual `stage`, `sim-stage`, `event-handler`, `renderer`, `settings`, or `user-vars` (and `stage/<SimStageName>` smart-matches GPU Simulation Stages) | Prevents 100 KB+ HLSL-heavy systems from blowing up MCP output limits, cuts extra read round-trips, and edits one stage without loading or touching siblings |
+| **Silent Slow-Task-Free Saving** | Optional `bSave=true` on `Write` / `Edit` / `ImportFromFile`, plus batch `SaveAssets(assetPaths=[], bExportDsl=true)` (empty array auto-discovers and saves **all dirty loaded Niagara assets** and updates `.ndsl` mirrors) | Saves via `UPackage::Save(bSlowTask=false)` — zero modal progress bars and zero SlowTask concurrency blocking during batched AI refactors |
+| **True GPU Shader Compile Gate** | `Compile(bWaitForGPUShaders=true)` drains and verifies every GPU emitter's `FNiagaraShader` map with line/column HLSL compiler diagnostics; standalone GPU-only modules validate `:virtual-includes` / `:absolute-includes` headers without false CPU Vector VM rejections | Eliminates "green translation, broken GPU compute shader" false positives on heavy GPU simulation pipelines |
+| **Live `Schema` Introspection** | `Schema(assetPath, nodeType)` inspects exact inputs, types, enum entries, and `StaticSwitch` dependencies for any Module, Dynamic Input, Renderer, Data Interface, Stateless module, EffectType, or Data Channel | Stops AI agents from guessing or hallucinating UE parameter and enum names |
+| **Built-In `Diff` & Live Two-Way `.ndsl` Sync** | `Diff(old, new)` renders unified canonical text diffs directly between two binary `.uasset` files; optional `IDirectoryWatcher` (250ms debounced, SHA-1 loop-guarded) live-imports external `.ndsl` edits from VS Code back into UE | Enables code-grade PR review and optional external-editor live coding while keeping `.uasset` as UE's live source of truth |
+| **Production Safety Guardrails & Bundled AI Skill** | Cross-session canonical type handles (no volatile `RegisteredTypeIndex` crashes), automatic emitter-private `ScratchPads` / `ParentScratchPads` remapping, multi-pass `StaticSwitch` convergence, canvas-independent canonical 2D node sorting, and ready-to-drop [`Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) | Keeps multi-asset AI refactors rock-solid, eliminates spurious canvas-drag Git diffs, and gives Claude Code / Cursor / Antigravity full grammar mastery out of the box |
+
 ## Strict Coverage Boundaries: What Is Covered vs. Explicitly Out of Scope
 
 Audited directly against Unreal Engine 5.3 – 5.9 Niagara headers and all `NiagaraEditor` `UFactory` classes — no guesswork, no hidden caveats:

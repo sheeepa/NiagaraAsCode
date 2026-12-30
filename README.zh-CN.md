@@ -109,6 +109,19 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 全部 9 个实机验证案例见 [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/)——跨发射器事件链、Stateless 轻量发射器、`StaticSwitch` 独立模块、父子继承全覆盖。
 
+## 不止文本转换：专为 AI 实战打磨的工程级能力
+
+把 `.uasset` 转成纯文本只是第一步——NiagaraAsCode 围绕真实大型项目的 AI 批量开发痛点，内置了一整套开箱即用的工程护栏与提效工具：
+
+| 实战能力 | 具体怎么工作 | 解决什么生产痛点 |
+|---|---|---|
+| **超大系统防爆上下文** | **`ReadOutline(maxStringChars=160 \| 0)`** 截断超长行内 `(hlsl "...")` / `:code`（`0` 为纯骨架），同时返回**完整 `Scope` 的真实 `Revision`**，未截断行可直接 `Edit`；细粒度子作用域直达单个 `stage` / `sim-stage` / `event-handler` / `renderer` / `settings` / `user-vars`（`stage/<SimStageName>` 智能命中 GPU 模拟阶段） | 上百 KB 带超长单行 HLSL 的大系统不再撑爆 MCP 输出，省去多轮读文件，精准改单个阶段不碰同级代码 |
+| **无弹窗静默落盘 & 批量保存** | `Write` / `Edit` / `ImportFromFile` 支持可选 **`bSave=true`**；批量接口 **`SaveAssets(assetPaths=[], bExportDsl=true)`** 传空即可自动扫出全部脏 Niagara 资产一次性保存并同步 `.ndsl` | 底层直走 `UPackage::Save(bSlowTask=false)`，彻底避开 UE 原生 `SaveAsset` 的 SlowTask 进度条并发拦截，批量改几十个模块一键落盘 |
+| **真 GPU Shader 编译门禁** | `Compile(bWaitForGPUShaders=true)` 真实排空并校验每个 GPU Emitter 的 `FNiagaraShader` 并透传带行/列号的 HLSL 报错；独立 GPU-only 模块校验 `:virtual-includes` / `:absolute-includes` 外部 `.ush` 头文件，不被 CPU Vector VM 误杀 | 根除“翻译通过但 GPU Shader 实际编挂”的假绿灯，真正扛住重度 GPU 网格/流体模拟工程 |
+| **实时 `Schema` 内省防幻觉** | `Schema(assetPath, nodeType)` 按短名或路径实时查任意 Module / DynamicInput / Renderer / DataInterface / Stateless 模块 / EffectType / DataChannel 的精确参数、类型、枚举与 `StaticSwitch` 依赖键 | AI 改参前先查后写，从源头杜绝瞎编 UE 参数名和枚举名 |
+| **资产 `Diff` + 双向热同步镜像** | `Diff(old, new)` 直接对两个二进制 `.uasset` 生成标准统一文本 Diff；保存自动更新 `.ndsl`，开启可选 `IDirectoryWatcher`（250ms 防抖 + SHA-1 防死循环）后在 VS Code 改 `.ndsl` 可实时热导入回 UE | 兼顾 Git PR 逐行 Review 与外部代码编辑器热改，同时始终保留 `.uasset` 为 UE 实时真源 |
+| **生产级防炸护栏 + 内置 AI Skill** | 跨会话稳定规范类型名（根绝 `RegisteredTypeIndex` 崩溃）、Emitter 私有 `ScratchPads` / `ParentScratchPads` 自动重映射防存盘报错、`StaticSwitch` 多轮自动收敛、画布无关规范 2D 节点排序，以及随插件附带的 [`Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) | 保障 AI 长链路重构稳如磐石、拖节点不产生无意义 Git diff，并让 Claude Code / Cursor / Antigravity 装上即精通全套语法 |
+
 ## 严格的能力边界：哪些 100% 支持，哪些明确不包含
 
 我们对 UE 5.3 – 5.9 全部 Niagara 源码与 `UFactory` 资产清单做了逐项核对，把**能做什么、不做什么**透明写死，绝不夸大、绝不藏坑：
