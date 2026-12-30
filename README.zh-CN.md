@@ -5,7 +5,7 @@
 <h1 align="center">NiagaraAsCode</h1>
 
 <p align="center">
-  <strong>Niagara 双向文本编译工具。</strong><br/>
+  <strong>Unreal Engine Niagara 双向文本编译工具。</strong><br/>
   像写代码一样写 Niagara。让 AI 真正接管特效工程。
 </p>
 
