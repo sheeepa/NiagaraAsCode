@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.1.0-2ea44f?style=flat-square" alt="v1.1.0" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
+  <img src="https://img.shields.io/badge/Niagara_Editor-100%25_Coverage-f59e0b?style=flat-square" alt="100% Coverage" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
 </p>
 
@@ -35,8 +36,9 @@ AI models are built to **read and edit code**, not poke dozens of imperative Unr
 | **Authoring & refactoring** | Dozens of brittle tool calls or fragile scripts to build one emitter | Write or surgically `Edit` an entire system, Scratch Pad, or event chain in **one pass** |
 | **Error safety** | A script failing halfway leaves corrupted half-built assets behind | Every write validates VM + GPU shaders; one bad HLSL line triggers **atomic rollback** |
 | **Git & code review** | Binary `.uasset` diffs are unreadable; throwaway Python scripts drift from reality | Saving `.uasset` auto-mirrors deterministic `.ndsl` files for **line-by-line PR review** |
-| **Feature ceiling** | Usually covers basic modules only; misses Scratch Pads, Stateless, inheritance, StaticSwitch | **1:1 full Niagara Editor coverage** + native `Ctrl+Z` Undo and instant Editor refresh |
+| **Feature ceiling** | Usually covers basic modules only; misses Scratch Pads, Stateless, inheritance, StaticSwitch | **100% coverage of human Niagara Editor authoring** — everything an artist can build, AI can write as text |
 
+- **100% human capability parity** — Not a toy subset of basic spawn/update modules. Systems, standalone Emitters & Scripts, 2D Scratch Pad graphs, multi-line `CustomHlsl`, `StaticSwitch`, Event Handlers, GPU Simulation Stages, Stateless emitters, curves, inheritance, and in-place reordering — if a human can author it in Niagara, AI can author it directly in `.ndsl`.
 - **One plugin across UE 5.3 – 5.9+, zero manual switches** — Auto-detects your engine at build time: runs on Epic's native `GraphDsl` + built-in MCP on **UE 5.9+**, and seamlessly switches to our standalone MIT DSL core + embedded Streamable HTTP `/mcp` server on **UE 5.3 – 5.8** (same `.ndsl` syntax, same `http://127.0.0.1:8000/mcp` endpoint).
 - **Artists keep the Editor. AI runs at code speed.** — `.uasset` stays the live source of truth; edits refresh open Niagara windows immediately with native `Ctrl+Z` Undo, and `;` comments persist in UE editor metadata with zero runtime cost.
 
@@ -107,9 +109,9 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 Explore all 9 live Feature Gym examples in [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/) — events, Stateless emitters, `StaticSwitch` modules, and parent-child emitter inheritance.
 
-## Full Niagara Editor Coverage
+## 100% Coverage of Human Niagara Authoring
 
-No half-measures. Every authoring operation available in the Unreal Engine Niagara Editor maps 1:1 to `.ndsl`:
+No watered-down subset. Every authoring capability a VFX artist uses in the Unreal Engine Niagara Editor maps **100%** to `.ndsl`:
 
 | Layer | Full Coverage |
 |---|---|

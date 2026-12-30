@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.1.0-2ea44f?style=flat-square" alt="v1.1.0" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
+  <img src="https://img.shields.io/badge/Niagara_能力覆盖-100%25-f59e0b?style=flat-square" alt="100% 覆盖" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
 </p>
 
@@ -35,8 +36,9 @@ AI 最擅长的是**像程序员一样通读并修改代码**，而不是盲人�
 | **开发与重构效率** | 建一个发射器往往要调十几轮接口或写脆弱的长脚本，慢且极易出错 | 像写代码一样**一笔写入或局部 `Edit`**，复杂重构秒级完成 |
 | **改错兜底能力** | 脚本跑到一半报错，容易把 `.uasset` 改烂成残缺状态 | 每次写入实时过 VM + GPU Shader 编译校验，错一行 HLSL **整笔原子回滚** |
 | **Git 协作审查** | `.uasset` 二进制没法 Review；一次性 Python 脚本跑完就和资产脱节 | 保存资产自动同步确定性 `.ndsl` 镜像，团队在 PR 里**像审代码一样逐行 Diff** |
-| **功能完整度** | 多数工具只封装基础模块，遇到 Scratch Pad、Stateless、继承、静态开关就抓瞎 | **1:1 覆盖 Niagara 编辑器全部核心操作**，且支持编辑器秒刷新与原生 `Ctrl+Z` |
+| **能力上限** | 多数工具只封装基础模块，遇到 Scratch Pad、Stateless、继承、静态开关就抓瞎 | **100% 覆盖人类在 Niagara 编辑器里的全部能力**——人能编出来的，AI 用文本都能写出来 |
 
+- **100% 覆盖人类全部编排能力，不做阉割版**：不只是改改发射率或基础模块——三大资产从零创建、2D Scratch Pad 节点图、多行 `CustomHlsl`、`StaticSwitch` 编译期开关、跨发射器事件链、GPU 模拟阶段、Stateless 轻量发射器、曲线、父子继承、模块原地重排，人类在 Niagara 编辑器里能做的一切，AI 全部可以通过 `.ndsl` 100% 掌控。
 - **一份插件横跨 UE 5.3 – 5.9+，零配置切换**：编译期自动识别引擎——**UE 5.9+** 直连 Epic 原生 `GraphDsl` 与内置 MCP；**UE 5.3 – 5.8** 自动启用自研 MIT DSL 内核与内置 HTTP `/mcp` 服务（语法与 `http://127.0.0.1:8000/mcp` 协议完全一致）。
 - **美术照旧，AI 狂飙**：`.uasset` 始终是实时真源，AI 改完 Niagara 编辑器立刻刷新、支持 `Ctrl+Z` 撤销；`;` 注释存于 UE 编辑器元数据，不进编译、永不丢失。
 
@@ -107,9 +109,9 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 全部 9 个实机验证案例见 [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/)——跨发射器事件链、Stateless 轻量发射器、`StaticSwitch` 独立模块、父子继承全覆盖。
 
-## Niagara 编辑器全量覆盖
+## 100% 覆盖人类在 Niagara 编辑器里的全部能力
 
-不做半成品。人类在 Unreal Engine Niagara 编辑器里能编写的操作，全部 1:1 映射到 `.ndsl`：
+不做半成品，也不做基础模块阉割版。人类在 Unreal Engine Niagara 编辑器里能编写的全部能力，**100%** 映射到 `.ndsl`：
 
 | 维度 | 完整覆盖 |
 |---|---|
