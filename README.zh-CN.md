@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.2.0-2ea44f?style=flat-square" alt="v1.2.0" /></a>
+  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.3.0-2ea44f?style=flat-square" alt="v1.3.0" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
-  <img src="https://img.shields.io/badge/Niagara_能力覆盖-100%25-f59e0b?style=flat-square" alt="100% 覆盖" />
+  <img src="https://img.shields.io/badge/Niagara_运行期能力-100%25_覆盖-f59e0b?style=flat-square" alt="100% 覆盖" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
 </p>
 
@@ -24,7 +24,7 @@
 
 > 二进制 `.uasset` 把特效锁死在点击式编辑器里——AI 读不懂、改不动，Git 也看不见。
 >
-> **NiagaraAsCode 直接拆掉这堵墙。** 一份插件通吃 **Unreal Engine 5.3 – 5.9+**，将 Niagara 无损双向编译为干净的 `.ndsl` 纯文本：人类在 Niagara 编辑器里能编排的一切，现在都能一行行写出来、交给 AI 秒级重构、在 Git PR 里逐行 Review。
+> **NiagaraAsCode 直接拆掉这堵墙。** 一份插件通吃 **Unreal Engine 5.3 – 5.9+**，将 Niagara 无损双向编译为干净的 `.ndsl` 纯文本：从 2D 节点图、模块堆栈、渲染器、模拟阶段到分级预算、参数集与数据通道，凡是决定特效怎么算、怎么画、怎么交互、怎么分级的人类编排能力，全部可以一行行写出来、交给 AI 秒级重构、在 Git PR 里逐行 Review。
 
 ## 为什么不用 UE Python 或普通 MCP 直接改 Niagara？
 
@@ -36,9 +36,9 @@ AI 最擅长的是**像程序员一样通读并修改代码**，而不是盲人�
 | **开发与重构效率** | 建一个发射器往往要调十几轮接口或写脆弱的长脚本，慢且极易出错 | 像写代码一样**一笔写入或局部 `Edit`**，复杂重构秒级完成 |
 | **改错兜底能力** | 脚本跑到一半报错，容易把 `.uasset` 改烂成残缺状态 | 每次写入实时过 VM + GPU Shader 编译校验，错一行 HLSL **整笔原子回滚** |
 | **Git 协作审查** | `.uasset` 二进制没法 Review；一次性 Python 脚本跑完就和资产脱节 | 保存资产自动同步确定性 `.ndsl` 镜像，团队在 PR 里**像审代码一样逐行 Diff** |
-| **能力上限** | 多数工具只封装基础模块，遇到 Scratch Pad、Stateless、继承、静态开关就抓瞎 | **100% 覆盖人类在 Niagara 编辑器里的全部能力**——人能编出来的，AI 用文本都能写出来 |
+| **能力上限** | 多数工具只封装基础模块，遇到 Scratch Pad、Stateless、分级预算、数据通道就抓瞎 | **全量覆盖 7 类 Niagara 运行期资产、全部 25 个 `UNiagaraNode` 类与全反射面板参数** |
 
-- **100% 覆盖人类全部编排能力，不做阉割版**：不只是改改发射率或基础模块——三大资产从零创建、2D Scratch Pad 节点图、多行 `CustomHlsl`、`StaticSwitch` 编译期开关、跨发射器事件链、GPU 模拟阶段、Stateless 轻量发射器、曲线、父子继承、模块原地重排，人类在 Niagara 编辑器里能做的一切，AI 全部可以通过 `.ndsl` 100% 掌控。
+- **真正完整的运行期覆盖，不做阉割版**：不只是改改发射率或基础模块——7 类核心与配套资产从零创建、全部 25 个引擎 `UNiagaraNode` 2D 节点、多行 `CustomHlsl`、`StaticSwitch`、跨发射器事件链、GPU 模拟阶段、Stateless 轻量发射器、全反射 System/Emitter/Renderer 面板参数、EffectType 分级预算、参数集与实例覆写、DataChannel 数据通道，全部通过 `.ndsl` 双向掌控。
 - **一份插件横跨 UE 5.3 – 5.9+，零配置切换**：编译期自动识别引擎——**UE 5.9+** 直连 Epic 原生 `GraphDsl` 与内置 MCP；**UE 5.3 – 5.8** 自动启用自研 MIT DSL 内核与内置 HTTP `/mcp` 服务（语法与 `http://127.0.0.1:8000/mcp` 协议完全一致）。
 - **美术照旧，AI 狂飙**：`.uasset` 始终是实时真源，AI 改完 Niagara 编辑器立刻刷新、支持 `Ctrl+Z` 撤销；`;` 注释存于 UE 编辑器元数据，不进编译、永不丢失。
 
@@ -109,22 +109,33 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 全部 9 个实机验证案例见 [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/)——跨发射器事件链、Stateless 轻量发射器、`StaticSwitch` 独立模块、父子继承全覆盖。
 
-## 100% 覆盖人类在 Niagara 编辑器里的全部能力
+## 严格的能力边界：哪些 100% 支持，哪些明确不包含
 
-不做半成品，也不做基础模块阉割版。人类在 Unreal Engine Niagara 编辑器里能编写的全部能力，**100%** 映射到 `.ndsl`：
+我们对 UE 5.3 – 5.9 全部 Niagara 源码与 `UFactory` 资产清单做了逐项核对，把**能做什么、不做什么**透明写死，绝不夸大、绝不藏坑：
 
-| 维度 | 完整覆盖 |
+### ✅ 100% 完整支持（双向创建、读写、编辑、编译校验与 Git `.ndsl` 镜像）
+
+| 维度 | 完整覆盖清单 |
 |---|---|
-| **三大资产从零创建** | `UNiagaraSystem`、独立 `UNiagaraEmitter` 模板、独立 `UNiagaraScript`（`Module` / `DynamicInput` / `Function`） |
-| **继承与脚本版本** | `(inherits ...)` 发射器继承、父级参数/开关/设置覆盖与重置、旧版未公开脚本 `:version "Major.Minor"` 保留 |
-| **全阶段堆栈与重排** | `SystemSpawn`、`SystemUpdate`、`EmitterSpawn`、`EmitterUpdate`、`ParticleSpawn`、`ParticleUpdate` 模块增删改、启停与原地重排 |
-| **全类型数值与表达式** | 标量、向量、HDR 颜色、枚举、资产/材质路径、三次浮点与 HDR `color-curve`、`link`、嵌套 `dynamic`、行内 `hlsl`、Data Interface、Data Channel |
-| **完整 2D 节点图** | **100% 覆盖 UE 全部 `UNiagaraNode` 类**（Scratch Pad 与独立 Script）：`Input`、`MapGet`、`MapSet`、`MapFor`、`MapForContinue`、`MapForIndex`、多行 `CustomHlsl`、`Op`、`FunctionCall`（含 `:di-func`）、`If`、`StaticSwitch`、`Select`、`UsageSelector`、`SimTargetSelector`、`Convert`、`OutputTag`、`ReadDataSet`、`WriteDataSet`、`Output` |
-| **Stateless 轻量发射器（UE 5.7+）** | `:mode "Stateless"` 轻量发射器、`spawn-info`、模块栈及全部 12 种 `FNiagaraDistribution*` 子类（无引擎私有头文件依赖；UE 5.3–5.6 安全提示不支持） |
-| **高级特效机制** | 跨发射器 **Event Handlers**、**GPU Simulation Stages**、`user-vars`、`SetParams`、全类型渲染器（Sprite / Ribbon / Mesh / Light / Component / Decal 等） |
-| **编辑器协作与安全** | 不进编译的永久 `;` 注释、编辑器实时刷新、`Ctrl+Z` 撤销、`Revision` 并发锁、编译失败自动回滚、Git `.ndsl` 自动镜像 |
+| **7 大核心与配套资产从零创建** | `UNiagaraSystem`、独立 `UNiagaraEmitter` 模板、独立 `UNiagaraScript`（`Module` / `DynamicInput` / `Function`）、`UNiagaraEffectType`、`UNiagaraParameterCollection`、`UNiagaraParameterCollectionInstance`、`UNiagaraDataChannelAsset`（UE 5.4+） |
+| **System / Emitter / Stateless 全反射运行期设置** | `(settings ...)` 全 `EditAnywhere` 自动反射——完整覆盖 `EffectType`、`ScalabilityOverrides`、`Platforms`、阴影/贴花/CustomDepth/半透明排序优先级覆盖（`bCastShadow`、`TranslucencySortPriority` 等）、`ParameterCollectionOverrides`、`bRequireCurrentFrameData`、`bFixedBounds`、Warmup、Cook 开关、`InterpolatedSpawnMode`（5.5+）/ `bInterpolatedSpawning`（5.3–5.4）、`AttributesToPreserve`、`EmitterDependencies`、`Importance`、`SimStageExecutionLoopEditorData`、Stateless `EmitterState` 等 |
+| **继承与脚本版本** | `(inherits ...)` 发射器继承、父级参数/开关/设置覆盖与重置、发射器 `:enabled` 启停、旧版未公开脚本 `:version "Major.Minor"` 保留 |
+| **全阶段堆栈与原地重排** | `SystemSpawn`、`SystemUpdate`、`EmitterSpawn`、`EmitterUpdate`、`ParticleSpawn`、`ParticleUpdate` 模块增删改、启停与原地重排（保留原节点 GUID 与 RI 参数） |
+| **全类型数值与表达式** | 标量、LWC `Double`/`Vector3d`、向量、HDR 颜色、枚举、资产/材质路径、三次浮点与 HDR `color-curve`、`link`、嵌套 `dynamic`、行内 `hlsl`、通用 Data Interface `(di ...)`、Data Channel |
+| **100% 完整 2D 节点图** | **覆盖 UE 5.3–5.9 全部 25 个 `UNiagaraNode` 类**（3 个抽象基类 + 22 个实体类，零遗漏）：`Input`、`MapGet`、`MapSet`、`MapFor`、`MapForContinue`、`MapForIndex`、多行 `CustomHlsl`、`Op`、`FunctionCall`（含 `:di-func` 成员函数）、`If`、`StaticSwitch`、`Select`、`UsageSelector`、`SimTargetSelector`、`Convert`（拆拼连线）、`OutputTag`、`ReadDataSet`、`WriteDataSet`、`Output`（`(opaque ...)` 仅作为未来引擎新节点或第三方 C++ 节点的前向兜底） |
+| **高级特效机制** | 跨发射器与自身 **Event Handlers**（全部 8 项属性）、**GPU Simulation Stages**（全部 19 项属性与原地重排）、全类型 `user-vars`、`SetParams`、全类型 **Renderers** 全反射（Sprite / Ribbon / Mesh / Light / Component / Decal / Volume 等，含材质参数绑定与 `Platforms`） |
+| **Stateless 轻量发射器（UE 5.7+）** | `:mode "Stateless"` 轻量发射器、`EmitterState`、`Platforms`、`ScalabilityOverrides`、`spawn-info`、全部模块及 12 种 `FNiagaraDistribution*` 子类 |
+| **编辑器协作与安全** | 不进编译的永久 `;` 注释、编辑器实时刷新、`Ctrl+Z` 撤销、`Revision` 并发锁、VM + GPU Shader 校验与编译失败整笔回滚、Git `.ndsl` 自动镜像 |
 
-<sub>材质本身仍在 UE 材质编辑器中制作，`.ndsl` 直接引用任意材质资产路径。Unreal Engine 5.3–5.9 内的全部实体 `UNiagaraNode` 节点类均已实现 100% 双向读写编译，无任何遗漏节点；`(opaque ...)` 仅作为未来引擎新节点或第三方自定义 C++ 节点的前向安全兜底。</sub>
+### ⛔ 明确不包含的范围（严格告知边界）
+
+| 类别 | 具体内容 | 原因与处理方式 |
+|---|---|---|
+| **非 Niagara 外部资产本体** | 材质（Material / MaterialInstance）、贴图、静态/骨骼网格体、音效、动画、Curve 资产本体等 | 仍在 UE 各自编辑器中制作；`.ndsl` 负责**引用它们的资产路径**并绑定材质参数、静态开关与数据接口输入 |
+| **运行时烘焙二进制缓存** | `UNiagaraSimCache`、`UVolumeCache` | 属于模拟录制/烘焙出的二进制帧缓存，不是手工编写的逻辑定义；`.ndsl` 中仍可作为对象参数引用其路径 |
+| **团队规范 Linter / 词库 / C++ 模板清单** | `UNiagaraValidationRuleSet`、`UNiagaraParameterDefinitions`、`UNiagaraStatelessEmitterTemplate`，以及 `EffectType` 内的 `ValidationRules` / `PerformanceBaselineController` | 属于团队规范检查器、编辑器自动补全字典或 C++ 模块清单，不决定特效本身的运行时视觉与物理行为 |
+| **纯编辑器 UI 提示 / 预览字段** | 预览视频 `PreviewMoviePath`、编辑器说明文案 `TemplateAssetDescription`、临时调试导出开关 `bDumpDebug*`，以及独立模块脚本仅用于堆栈 UI 警告提示的 `ProvidedDependencies` / `RequiredDependencies` | 仅作用于编辑器界面展示或临时调试，不参与特效编译与运行 |
+| **跨版本引擎原生能力差异** | Stateless 轻量发射器（需 **UE 5.7+**）；`UNiagaraDataChannelAsset`（需 **UE 5.4+**） | 低版本 UE 引擎本身不含对应模块；在 UE 5.3–5.6 调用 Stateless 或在 UE 5.3 调用 `CreateDataChannel` 会返回清晰报错提示，绝不崩溃 |
 
 ## 快速开始
 
@@ -138,27 +149,28 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
    - 将 AI 客户端连到 `http://127.0.0.1:8000/mcp`，调用工具集 **`NiagaraDslToolset.NiagaraDslToolset`**（MCP JSON 参数均为 `camelCase`）。
 3. **装上内置 AI Skill（可选）**：把 [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) 丢进你的 Agent Skills 目录，AI 开箱即会查 `Schema`、写 `.ndsl`、编译验收。
 
-## 工具接口
+## 工具接口（共 18 个）
 
 同一套能力同时开放给 **MCP**、**Python** 与 **蓝图**（完整参数见 [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)）：
 
 | 分组 | 接口 |
 |---|---|
-| **创建** | `CreateSystem`、`CreateEmitter`、`CreateScript` |
+| **创建（7 类资产）** | `CreateSystem`、`CreateEmitter`、`CreateScript`、`CreateEffectType`、`CreateParameterCollection`、`CreateParameterCollectionInstance`、`CreateDataChannel`（UE 5.4+） |
 | **读写与查询** | `Read`（整资产或按作用域）、`Write`、`Edit`（`Revision` 锁）、`Docs`、`Schema` |
 | **编译与对比** | `Compile`（支持 `bWaitForGPUShaders`）、`Diff` |
 | **Git 镜像** | `ExportToFile`、`ImportFromFile`、`SyncFolderToDisk`、`SetDiskSyncOptions` |
 
-## 四代引擎真机实测（`v1.2.0`）
+## 四代引擎真机实测（`v1.3.0`）
 
-以下全部真实场景均在 **UE 5.3、UE 5.7、UE 5.8、UE 5.9** 四代引擎上真机跑通（零报错，四版本 `RunUAT BuildPlugin` 独立插件打包全绿）：
+以下全部真实场景均在 **UE 5.3、UE 5.7、UE 5.8、UE 5.9** 四代引擎上真机跑通（**32 / 32 自动化测试全绿、零报错、四版本 `RunUAT BuildPlugin` 独立插件打包全绿，UE 5.7 / 5.8 / 5.9 全部开启 `-StrictIncludes`**）：
 
 - **完整系统读写一致与异常回滚**：从零生成包含 User 参数、嵌套动态输入、行内 HLSL、三次浮点曲线、HDR 颜色曲线与渲染器的完整特效；验证导出再写回**字节级 100% 相同**，并验证故意写入非法模块时整笔自动回滚、绝不弄脏资产。
 - **复杂机制与原地调序**：实测全类型 User 变量（材质、静态网格、曲线、Data Channel）、跨发射器事件链（死亡事件触发二次爆炸）、多阶段 GPU Simulation Stages，以及**原地调换模块顺序且保留原节点 GUID**。
 - **2D Scratch Pad 节点图与错 HLSL 熔断**：纯文本编写自定义多行 `CustomHlsl` 节点图并挂载进发射器；故意改坏一行 HLSL 语法，实测编译器当场拦截并把节点图**原样字节级回滚**。
-- **100% 全量 2D `UNiagaraNode` 覆盖验证**：从零编写、编译并验证全部剩余 10 类引擎 2D 节点（`Convert` 拆拼连线、`Select`、`UsageSelector`、`SimTargetSelector`、`OutputTag`、`MapFor` / `MapForContinue` / `MapForIndex`、`WriteDataSet` / `ReadDataSet` 事件读写）**往返字节级 100% 一致，零 `(opaque ...)` 退化**。
-- **Stateless 轻量发射器（UE 5.7+）**：实测完整 Stateless 发射器、生成配置与全部 12 种 Distribution 读写编译（在无此特性的 UE 5.3–5.6 上安全提示、不崩溃）。
-- **永久注释、静态开关、三大独立资产与 Git 同步**：实测 `;` 注释往返不丢、`StaticSwitch` 编译期分支、独立 Emitter 模板继承与独立 Script 从零创建，以及 `.ndsl` 硬盘导出 / 导入 / Diff 全闭环。
+- **100% 全量 2D `UNiagaraNode` 覆盖验证**：从零编写、编译并验证全部 10 类进阶引擎 2D 节点（`Convert` 拆拼连线、`Select`、`UsageSelector`、`SimTargetSelector`、`OutputTag`、`MapFor` / `MapForContinue` / `MapForIndex`、`WriteDataSet` / `ReadDataSet`）**往返字节级 100% 一致，零 `(opaque ...)` 退化**。
+- **全反射运行期设置 & 4 类配套资产闭环（`v1.3.0` 新增）**：实测 `UNiagaraEffectType`、`UNiagaraParameterCollection`、`UNiagaraParameterCollectionInstance`、`UNiagaraDataChannelAsset`（UE 5.4+）从零创建、注释保留、往返字节级一致与 `.ndsl` 磁盘导出/重导入；实测 System 阴影/排序/`ParameterCollectionOverrides`/`EffectType`/ScalabilityOverrides、Emitter `AttributesToPreserve`/ScalabilityOverrides 与 Stateless `EmitterState` 全反射读写编译。
+- **Stateless 轻量发射器（UE 5.7+）**：实测完整 Stateless 发射器、生成配置与全部 12 种 Distribution 读写编译（在 UE 5.3–5.6 上安全提示、不崩溃）。
+- **永久注释、静态开关、独立模板与 Git 同步**：实测 `;` 注释往返不丢、`StaticSwitch` 编译期分支、独立 Emitter 模板继承与独立 Script 从零创建，以及 `.ndsl` 硬盘导出 / 导入 / Diff 全闭环。
 - **116 个 UE 官方内置资产压测**：遍历 UE 5.9 官方自带的全部 **116 个** Niagara 资产，**116 / 116** 全部无崩溃读出，其中 **76 / 76** 个 System & Emitter 首遍往返零差异。
 - **AI MCP 实机全链路打通**：在 **UE 5.3**、**UE 5.8**（内置 MCP）与 **UE 5.9**（官方 MCP）上完整跑通 HTTP `/mcp` 握手、工具发现、从零创建、写入、局部编辑、错代码自动回滚、GPU Shader 编译与文件导出。
 

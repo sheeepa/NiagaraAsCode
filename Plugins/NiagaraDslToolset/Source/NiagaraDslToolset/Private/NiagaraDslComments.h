@@ -54,6 +54,12 @@ namespace UE::GraphDsl::NiagaraDsl::Comments
 	/** Writes or clears persistent non-compiled comment on a UNiagaraScript (transactional). */
 	void WriteScriptComment(UNiagaraScript* Script, const FString& Comment);
 
+	/** Reads persistent non-compiled comment stored in package metadata for standalone support assets (EffectType / ParameterCollection). */
+	FString ReadObjectMetaComment(const UObject* Object);
+
+	/** Writes or clears persistent non-compiled comment in package metadata (transactional). */
+	void WriteObjectMetaComment(UObject* Object, const FString& Comment);
+
 	/** Deterministic stack note keys for Niagara DSL structural sections. */
 	FString KeySystem();
 	FString KeyEmitter();

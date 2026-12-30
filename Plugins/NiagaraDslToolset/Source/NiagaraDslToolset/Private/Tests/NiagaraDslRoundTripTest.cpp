@@ -1074,6 +1074,345 @@ namespace UE::GraphDsl::NiagaraDsl::Tests
 
 		return true;
 	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase7ScalabilityAndSupportAssetsTest,
+		"NiagaraDsl.Phase7_ScalabilityEffectTypeAndParamCollection",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase7ScalabilityAndSupportAssetsTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
+
+		// 1. Standalone UNiagaraEffectType: Create -> Write -> Read -> byte-idempotent re-Write -> Export/Import!
+		const FString EtName = FString::Printf(TEXT("ET_Phase7_%s"), *Suffix);
+		const FString EtPath = UNiagaraDslToolset::CreateEffectType(EtName, TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateEffectType must return non-empty path"), EtPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString EtDsl = FString::Printf(TEXT(R"NDSL(
+; Combat VFX scalability & culling budget profile
+(effect-type `%s`
+  :significance-handler "NiagaraSignificanceHandlerDistance"
+  :`UpdateFrequency` "High"
+  :`CullReaction` "DeactivateImmediate"
+  :`bAllowCullingForLocalPlayers` true
+  :`SystemScalabilitySettings` (struct :`Settings` [
+    (struct :`bCullByDistance` true :`MaxDistance` 4500.0 :`bCullMaxInstanceCount` true :`MaxInstances` 24)
+  ])
+  :`EmitterScalabilitySettings` (struct :`Settings` [
+    (struct :`bScaleSpawnCount` true :`SpawnCountScale` 0.5)
+  ]))
+)NDSL"), *EtName);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> EtW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), EtPath, EtDsl, TEXT(""));
+		if (EtW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 EffectType Write1 failed:\n%s"), *EtW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult EtR1 = UNiagaraDslToolset::Read(EtPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE7 EFFECT TYPE READ:\n%s"), *EtR1.Dsl);
+		TestTrue(TEXT("EffectType must preserve comment"), EtR1.Dsl.Contains(TEXT("; Combat VFX scalability & culling budget profile")));
+		TestTrue(TEXT("EffectType must preserve significance-handler"), EtR1.Dsl.Contains(TEXT(":significance-handler \"NiagaraSignificanceHandlerDistance\"")));
+		TestTrue(TEXT("EffectType must preserve MaxDistance 4500.0"), EtR1.Dsl.Contains(TEXT("4500.0")));
+		TestTrue(TEXT("EffectType must preserve SpawnCountScale 0.5"), EtR1.Dsl.Contains(TEXT("0.5")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> EtW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), EtPath, EtR1.Dsl, TEXT(""));
+		if (EtW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 EffectType round-trip Write2 failed:\n%s"), *EtW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("EffectType Read->Write must be byte-idempotent"), EtW2.GetValue().bDslMatchesInput);
+
+		// 2. Standalone UNiagaraParameterCollection (NPC): Create -> Write -> Read -> byte-idempotent -> Edit -> Disk Sync!
+		const FString NpcName = FString::Printf(TEXT("NPC_Phase7_%s"), *Suffix);
+		const FString NpcPath = UNiagaraDslToolset::CreateParameterCollection(NpcName, TEXT("/Game/Tests"), TEXT("Weather"));
+		if (!TestFalse(TEXT("CreateParameterCollection must return non-empty path"), NpcPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString NpcDsl = FString::Printf(TEXT(R"NDSL(
+; Global weather parameter collection shared across VFX
+(param-collection `%s`
+  :namespace `Weather`
+  (var `WindStrength` :type "Float" :default 12.5)
+  (var `WindDir` :type "Vector" :default [1.0 0.0 0.0])
+  (var `RainTint` :type "LinearColor" :default [0.6 0.8 1.0 1.0])
+  (var `StormLevel` :type "Int32" :default 3)
+  (var `bIsRaining` :type "Bool" :default true))
+)NDSL"), *NpcName);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> NpcW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), NpcPath, NpcDsl, TEXT(""));
+		if (NpcW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 ParameterCollection Write1 failed:\n%s"), *NpcW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult NpcR1 = UNiagaraDslToolset::Read(NpcPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE7 PARAM COLLECTION READ:\n%s"), *NpcR1.Dsl);
+		TestTrue(TEXT("NPC must preserve comment"), NpcR1.Dsl.Contains(TEXT("; Global weather parameter collection shared across VFX")));
+		TestTrue(TEXT("NPC must preserve namespace Weather"), NpcR1.Dsl.Contains(TEXT(":namespace `Weather`")));
+		TestTrue(TEXT("NPC must normalize WindStrength under NPC.Weather"), NpcR1.Dsl.Contains(TEXT("`NPC.Weather.WindStrength`")) && NpcR1.Dsl.Contains(TEXT("12.5")));
+		TestTrue(TEXT("NPC must preserve Vector default"), NpcR1.Dsl.Contains(TEXT("[1.0 0.0 0.0]")));
+		TestTrue(TEXT("NPC must preserve StormLevel 3"), NpcR1.Dsl.Contains(TEXT(":default 3")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> NpcW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), NpcPath, NpcR1.Dsl, TEXT(""));
+		if (NpcW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 ParameterCollection round-trip Write2 failed:\n%s"), *NpcW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("ParameterCollection Read->Write must be byte-idempotent"), NpcW2.GetValue().bDslMatchesInput);
+
+		// 2B. Standalone UNiagaraParameterCollectionInstance (NPCI): Create -> Write overrides -> Read -> byte-idempotent -> Disk Sync!
+		const FString NpciName = FString::Printf(TEXT("NPCI_Phase7_%s"), *Suffix);
+		const FString NpciPath = UNiagaraDslToolset::CreateParameterCollectionInstance(NpciName, TEXT("/Game/Tests"), NpcPath);
+		if (!TestFalse(TEXT("CreateParameterCollectionInstance must return non-empty path"), NpciPath.IsEmpty()))
+		{
+			return false;
+		}
+		const FString NpciDsl = FString::Printf(TEXT(R"NDSL(
+; Desert biome weather override instance
+(param-collection-instance `%s`
+  :collection "%s"
+  (var `NPC.Weather.WindStrength` :type "Float" :default 45.0)
+  (var `NPC.Weather.StormLevel` :type "Int32" :default 7))
+)NDSL"), *NpciName, *NpcPath);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> NpciW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), NpciPath, NpciDsl, TEXT(""));
+		if (NpciW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 NPCI Write1 failed:\n%s"), *NpciW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult NpciR1 = UNiagaraDslToolset::Read(NpciPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE7 NPCI READ:\n%s"), *NpciR1.Dsl);
+		TestTrue(TEXT("NPCI must preserve comment"), NpciR1.Dsl.Contains(TEXT("; Desert biome weather override instance")));
+		TestTrue(TEXT("NPCI must preserve WindStrength 45.0"), NpciR1.Dsl.Contains(TEXT("45.0")));
+		TestTrue(TEXT("NPCI must preserve StormLevel 7"), NpciR1.Dsl.Contains(TEXT(":default 7")));
+		TestFalse(TEXT("NPCI must NOT emit non-overridden RainTint"), NpciR1.Dsl.Contains(TEXT("RainTint")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> NpciW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), NpciPath, NpciR1.Dsl, TEXT(""));
+		if (NpciW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 NPCI round-trip Write2 failed:\n%s"), *NpciW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("NPCI Read->Write must be byte-idempotent"), NpciW2.GetValue().bDslMatchesInput);
+
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		// 2C. Standalone UNiagaraDataChannelAsset (NDC, UE 5.4+): Create -> Write -> Read -> byte-idempotent -> Disk Sync!
+		const FString NdcName = FString::Printf(TEXT("NDC_Phase7_%s"), *Suffix);
+		const FString NdcPath = UNiagaraDslToolset::CreateDataChannel(NdcName, TEXT("/Game/Tests"), TEXT("NiagaraDataChannel_Global"));
+		if (!TestFalse(TEXT("CreateDataChannel must return non-empty path"), NdcPath.IsEmpty()))
+		{
+			return false;
+		}
+		const FString NdcDsl = FString::Printf(TEXT(R"NDSL(
+; Gameplay impact burst channel schema
+(data-channel `%s`
+  :class "NiagaraDataChannel_Global"
+  :`bKeepPreviousFrameData` false
+  :`bEnforceTickGroupReadWriteOrder` true
+  (var `Position` :type "Position")
+  (var `Normal` :type "Vector")
+  (var `Impulse` :type "Float"))
+)NDSL"), *NdcName);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> NdcW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), NdcPath, NdcDsl, TEXT(""));
+		if (NdcW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 DataChannel Write1 failed:\n%s"), *NdcW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult NdcR1 = UNiagaraDslToolset::Read(NdcPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE7 NDC READ:\n%s"), *NdcR1.Dsl);
+		TestTrue(TEXT("NDC must preserve comment"), NdcR1.Dsl.Contains(TEXT("; Gameplay impact burst channel schema")));
+		TestTrue(TEXT("NDC must preserve bKeepPreviousFrameData false"), NdcR1.Dsl.Contains(TEXT(":`bKeepPreviousFrameData` false")));
+		TestTrue(TEXT("NDC must preserve bEnforceTickGroupReadWriteOrder true"), NdcR1.Dsl.Contains(TEXT(":`bEnforceTickGroupReadWriteOrder` true")));
+		TestTrue(TEXT("NDC must preserve Position variable"), NdcR1.Dsl.Contains(TEXT("(var `Position` :type \"Position\")")));
+		TestTrue(TEXT("NDC must preserve Normal LWC Vector3d variable"), NdcR1.Dsl.Contains(TEXT("(var `Normal` :type \"Vector3d\")")));
+		TestTrue(TEXT("NDC must preserve Impulse LWC Double variable"), NdcR1.Dsl.Contains(TEXT("(var `Impulse` :type \"Double\")")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> NdcW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), NdcPath, NdcR1.Dsl, TEXT(""));
+		if (NdcW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 DataChannel round-trip Write2 failed:\n%s"), *NdcW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("DataChannel Read->Write must be byte-idempotent"), NdcW2.GetValue().bDslMatchesInput);
+#endif
+
+		// Export EffectType, NPC, NPCI (and NDC on UE 5.4+) to disk and re-import via ImportFromFile(bCreateIfMissing=true).
+		const FString ExportDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("TestPhase7Sync"), Suffix);
+		const FString EtFile = UNiagaraDslToolset::ExportToFile(EtPath, FPaths::Combine(ExportDir, TEXT("ET.ndsl")));
+		const FString NpcFile = UNiagaraDslToolset::ExportToFile(NpcPath, FPaths::Combine(ExportDir, TEXT("NPC.ndsl")));
+		const FString NpciFile = UNiagaraDslToolset::ExportToFile(NpciPath, FPaths::Combine(ExportDir, TEXT("NPCI.ndsl")));
+		TestFalse(TEXT("ExportToFile for EffectType must succeed"), EtFile.IsEmpty());
+		TestFalse(TEXT("ExportToFile for NPC must succeed"), NpcFile.IsEmpty());
+		TestFalse(TEXT("ExportToFile for NPCI must succeed"), NpciFile.IsEmpty());
+
+		const FString ImportedEtPath = FString::Printf(TEXT("/Game/Tests/ET_Imported_%s.ET_Imported_%s"), *Suffix, *Suffix);
+		const FString ImportedNpcPath = FString::Printf(TEXT("/Game/Tests/NPC_Imported_%s.NPC_Imported_%s"), *Suffix, *Suffix);
+		const FString ImportedNpciPath = FString::Printf(TEXT("/Game/Tests/NPCI_Imported_%s.NPCI_Imported_%s"), *Suffix, *Suffix);
+		FGraphDslWriteResult EtImp = UNiagaraDslToolset::ImportFromFile(EtFile, ImportedEtPath, true);
+		FGraphDslWriteResult NpcImp = UNiagaraDslToolset::ImportFromFile(NpcFile, ImportedNpcPath, true);
+		FGraphDslWriteResult NpciImp = UNiagaraDslToolset::ImportFromFile(NpciFile, ImportedNpciPath, true);
+		TestFalse(TEXT("ImportFromFile for EffectType must succeed"), EtImp.Revision.IsEmpty());
+		TestFalse(TEXT("ImportFromFile for NPC must succeed"), NpcImp.Revision.IsEmpty());
+		TestFalse(TEXT("ImportFromFile for NPCI must succeed"), NpciImp.Revision.IsEmpty());
+
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		const FString NdcFile = UNiagaraDslToolset::ExportToFile(NdcPath, FPaths::Combine(ExportDir, TEXT("NDC.ndsl")));
+		TestFalse(TEXT("ExportToFile for NDC must succeed"), NdcFile.IsEmpty());
+		const FString ImportedNdcPath = FString::Printf(TEXT("/Game/Tests/NDC_Imported_%s.NDC_Imported_%s"), *Suffix, *Suffix);
+		FGraphDslWriteResult NdcImp = UNiagaraDslToolset::ImportFromFile(NdcFile, ImportedNdcPath, true);
+		TestFalse(TEXT("ImportFromFile for NDC must succeed"), NdcImp.Revision.IsEmpty());
+#endif
+
+		// 3. UNiagaraSystem + Emitter full EditAnywhere reflection (Rendering overrides, NPCI overrides, ScalabilityOverrides,
+		//    EffectType binding, AttributesToPreserve, and Stateless EmitterState on UE 5.7+)!
+		const FString SysPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase7_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem must return non-empty path"), SysPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString SysDsl = FString::Printf(TEXT(R"NDSL(
+(system `$system`
+  (settings
+    :`EffectType` "%s"
+    :`bOverrideCastShadow` true
+    :`bCastShadow` true
+    :`bOverrideTranslucencySortPriority` true
+    :`TranslucencySortPriority` 42
+    :`bRequireCurrentFrameData` false
+    :`ParameterCollectionOverrides` ["%s"]
+    :`bOverrideScalabilitySettings` true
+    :`bOverrideAllowCullingForLocalPlayers` true
+    :`bAllowCullingForLocalPlayersOverride` true
+    :`SystemScalabilityOverrides` (struct :`Overrides` [
+      (struct :`bOverrideDistanceSettings` true :`bCullByDistance` true :`MaxDistance` 2500.0)
+    ])))
+
+(emitter `ScaledMotes`
+  (settings
+    :`bDeterminism` true
+    :`RandomSeed` 9
+    :`AttributesToPreserve` ["Particles.CustomHeat"]
+    :`ScalabilityOverrides` (struct :`Overrides` [
+      (struct :`bOverrideSpawnCountScale` true :`bScaleSpawnCount` true :`SpawnCountScale` 0.25)
+    ]))
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 50.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.5))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL"), *EtPath, *NpciPath);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> SysW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SysPath, SysDsl, TEXT(""));
+		if (SysW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 System Scalability Write1 failed:\n%s"), *SysW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult SysR1 = UNiagaraDslToolset::Read(SysPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE7 SYSTEM SCALABILITY READ:\n%s"), *SysR1.Dsl);
+		TestTrue(TEXT("System must preserve EffectType ref"), SysR1.Dsl.Contains(*EtName));
+		TestTrue(TEXT("System must preserve bCastShadow true"), SysR1.Dsl.Contains(TEXT(":`bCastShadow` true")));
+		TestTrue(TEXT("System must preserve TranslucencySortPriority 42"), SysR1.Dsl.Contains(TEXT(":`TranslucencySortPriority` 42")));
+		TestTrue(TEXT("System must preserve bRequireCurrentFrameData false"), SysR1.Dsl.Contains(TEXT(":`bRequireCurrentFrameData` false")));
+		TestTrue(TEXT("System must preserve ParameterCollectionOverrides NPCI ref"), SysR1.Dsl.Contains(*NpciName));
+		TestTrue(TEXT("System must preserve bOverrideScalabilitySettings"), SysR1.Dsl.Contains(TEXT(":`bOverrideScalabilitySettings` true")));
+		TestTrue(TEXT("System must preserve MaxDistance 2500.0 override"), SysR1.Dsl.Contains(TEXT("2500.0")));
+		TestTrue(TEXT("Emitter must preserve AttributesToPreserve"), SysR1.Dsl.Contains(TEXT("Particles.CustomHeat")));
+		TestTrue(TEXT("Emitter must preserve SpawnCountScale 0.25 override"), SysR1.Dsl.Contains(TEXT("0.25")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> SysW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SysPath, SysR1.Dsl, TEXT(""));
+		if (SysW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 7 System round-trip Write2 failed:\n%s"), *SysW2.GetError().FormatForModel()));
+			return false;
+		}
+		if (!SysW2.GetValue().bDslMatchesInput)
+		{
+			UE_LOG(LogNiagaraDsl, Warning, TEXT("PHASE7 SYSTEM IDEMPOTENCY DIFF:\n--- READ1 ---\n%s\n--- READ2 ---\n%s"),
+				*SysR1.Dsl, *SysW2.GetValue().Dsl);
+		}
+		TestTrue(TEXT("Phase 7 System Scalability Read->Write must be byte-idempotent"), SysW2.GetValue().bDslMatchesInput);
+
+		FNiagaraDslCompileResult CompRes = UNiagaraDslToolset::Compile(SysPath, /*bWaitForGPUShaders=*/false, /*bForce=*/true);
+		if (!CompRes.bSuccess)
+		{
+			AddError(FString::Printf(TEXT("Phase 7 system compile failed: %s"), *FString::Join(CompRes.Errors, TEXT("; "))));
+			return false;
+		}
+
+#if WITH_NIAGARA_STATELESS
+		// 4. Verify Stateless emitter full EditAnywhere reflection (EmitterState LoopDuration & LoopBehavior).
+		const FString SlSysPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase7SL_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!SlSysPath.IsEmpty())
+		{
+			const FString SlDsl = TEXT(R"NDSL(
+(system `$system`)
+
+(emitter `ReflectedStateless` :mode "Stateless"
+  (settings
+    :`bDeterministic` true
+    :`RandomSeed` 13
+    :`EmitterState` (struct :`LoopBehavior` "Multiple" :`LoopCount` 4 :`LoopDuration` (dist :mode "UniformRange" :values [2.0 3.0])))
+  (spawn-info `Spawn_0` :`Type` "Rate" :`Rate` (dist :mode "UniformConstant" :values [40.0]))
+  (module `NiagaraStatelessModule_InitializeParticle`
+    :`LifetimeDistribution` (dist :mode "UniformConstant" :values [1.0]))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL");
+			TValueOrError<FGraphDslResult, FGraphDslError> SlW1 =
+				FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SlSysPath, SlDsl, TEXT(""));
+			if (SlW1.HasError())
+			{
+				AddError(FString::Printf(TEXT("Phase 7 Stateless EmitterState Write1 failed:\n%s"), *SlW1.GetError().FormatForModel()));
+				return false;
+			}
+			FGraphDslReadResult SlR1 = UNiagaraDslToolset::Read(SlSysPath, TEXT(""));
+			UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE7 STATELESS SETTINGS READ:\n%s"), *SlR1.Dsl);
+			TestTrue(TEXT("Stateless must preserve EmitterState LoopBehavior Multiple"), SlR1.Dsl.Contains(TEXT("Multiple")));
+			TestTrue(TEXT("Stateless must preserve EmitterState LoopCount 4"), SlR1.Dsl.Contains(TEXT("4")));
+			TValueOrError<FGraphDslResult, FGraphDslError> SlW2 =
+				FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SlSysPath, SlR1.Dsl, TEXT(""));
+			if (SlW2.HasError())
+			{
+				AddError(FString::Printf(TEXT("Phase 7 Stateless EmitterState Write2 failed:\n%s"), *SlW2.GetError().FormatForModel()));
+				return false;
+			}
+			TestTrue(TEXT("Stateless EmitterState Read->Write must be byte-idempotent"), SlW2.GetValue().bDslMatchesInput);
+		}
+#endif
+
+		return true;
+	}
 }
 
 #endif

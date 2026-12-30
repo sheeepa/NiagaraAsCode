@@ -1519,12 +1519,26 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 	bool TypeNameToNiagaraTypeDef(const FString& TypeName, FNiagaraTypeDefinition& OutTypeDef, FString& OutError)
 	{
 		if (TypeName.Equals(TEXT("Float"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetFloatDef(); return true; }
+		if (TypeName.Equals(TEXT("Double"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("NiagaraDouble"), ESearchCase::IgnoreCase))
+		{
+			if (UScriptStruct* DoubleStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/Niagara.NiagaraDouble")))
+			{
+				OutTypeDef = FNiagaraTypeDefinition(DoubleStruct, FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow);
+				return true;
+			}
+			OutTypeDef = FNiagaraTypeDefinition::GetFloatDef();
+			return true;
+		}
 		if (TypeName.Equals(TEXT("Int"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Int32"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetIntDef(); return true; }
 		if (TypeName.Equals(TEXT("Bool"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetBoolDef(); return true; }
 		if (TypeName.Equals(TEXT("Vector2D"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Vector2f"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Vec2"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetVec2Def(); return true; }
+		if (TypeName.Equals(TEXT("Vector2d"), ESearchCase::CaseSensitive)) { OutTypeDef = FNiagaraTypeDefinition(TBaseStructure<FVector2D>::Get(), FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow); return true; }
 		if (TypeName.Equals(TEXT("Vector"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Vector3f"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Vec3"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetVec3Def(); return true; }
+		if (TypeName.Equals(TEXT("Vector3d"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition(TBaseStructure<FVector>::Get(), FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow); return true; }
 		if (TypeName.Equals(TEXT("Vector4"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Vector4f"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Vec4"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetVec4Def(); return true; }
+		if (TypeName.Equals(TEXT("Vector4d"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition(TBaseStructure<FVector4>::Get(), FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow); return true; }
 		if (TypeName.Equals(TEXT("Quat"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Quat4f"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetQuatDef(); return true; }
+		if (TypeName.Equals(TEXT("Quat4d"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition(TBaseStructure<FQuat>::Get(), FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow); return true; }
 		if (TypeName.Equals(TEXT("LinearColor"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Color"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetColorDef(); return true; }
 		if (TypeName.Equals(TEXT("Position"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("NiagaraPosition"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetPositionDef(); return true; }
 		if (TypeName.Equals(TEXT("Matrix4"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetMatrix4Def(); return true; }
@@ -1547,13 +1561,27 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 
 		if (TypeName.StartsWith(TEXT("/")))
 		{
-			if (UEnum* Enum = LoadObject<UEnum>(nullptr, *TypeName))
+			UObject* ResolvedObj = FindObject<UObject>(nullptr, *TypeName);
+			if (!ResolvedObj)
+			{
+				ResolvedObj = StaticLoadObject(UObject::StaticClass(), nullptr, *TypeName, nullptr, LOAD_Quiet | LOAD_NoWarn);
+			}
+			if (UEnum* Enum = Cast<UEnum>(ResolvedObj))
 			{
 				OutTypeDef = FNiagaraTypeDefinition(Enum);
 				return true;
 			}
-			if (UScriptStruct* Struct = LoadObject<UScriptStruct>(nullptr, *TypeName))
+			if (UScriptStruct* Struct = Cast<UScriptStruct>(ResolvedObj))
 			{
+				if (Struct->GetPathName() == TEXT("/Script/Niagara.NiagaraDouble")
+					|| Struct == TBaseStructure<FVector2D>::Get()
+					|| Struct == TBaseStructure<FVector>::Get()
+					|| Struct == TBaseStructure<FVector4>::Get()
+					|| Struct == TBaseStructure<FQuat>::Get())
+				{
+					OutTypeDef = FNiagaraTypeDefinition(Struct, FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow);
+					return true;
+				}
 				UScriptStruct* Friendly = FNiagaraTypeHelper::FindNiagaraFriendlyTopLevelStruct(Struct, ENiagaraStructConversion::UserFacing);
 				if (!Friendly || !FNiagaraTypeHelper::IsNiagaraFriendlyTopLevelStruct(Friendly, ENiagaraStructConversion::UserFacing))
 				{
@@ -1567,7 +1595,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				}
 				return true;
 			}
-			if (UClass* Class = LoadObject<UClass>(nullptr, *TypeName))
+			if (UClass* Class = Cast<UClass>(ResolvedObj))
 			{
 				OutTypeDef = FNiagaraTypeDefinition(Class);
 				return true;
@@ -1609,7 +1637,15 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 		if (TypeDef.IsDataInterface() && TypeDef.GetClass()) return TypeDef.GetClass()->GetPathName();
 		if (TypeDef.IsUObject() && TypeDef.GetClass()) return TypeDef.GetClass()->GetPathName();
 		if (TypeDef.GetClass()) return TypeDef.GetClass()->GetPathName();
-		if (TypeDef.GetScriptStruct()) return TypeDef.GetScriptStruct()->GetPathName();
+		if (const UScriptStruct* Struct = TypeDef.GetScriptStruct())
+		{
+			if (Struct->GetPathName() == TEXT("/Script/Niagara.NiagaraDouble")) return TEXT("Double");
+			if (Struct == TBaseStructure<FVector2D>::Get()) return TEXT("Vector2d");
+			if (Struct == TBaseStructure<FVector>::Get()) return TEXT("Vector3d");
+			if (Struct == TBaseStructure<FVector4>::Get()) return TEXT("Vector4d");
+			if (Struct == TBaseStructure<FQuat>::Get()) return TEXT("Quat4d");
+			return Struct->GetPathName();
+		}
 		return TypeDef.GetName();
 	}
 

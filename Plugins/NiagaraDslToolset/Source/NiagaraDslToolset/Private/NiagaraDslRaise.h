@@ -4,11 +4,16 @@
 #include "GraphDsl/DslForm.h"
 #include "GraphDsl/GraphDslError.h"
 
+class FProperty;
 class UNiagaraEmitter;
 class UNiagaraSystem;
 
 namespace UE::GraphDsl::NiagaraDsl
 {
+	/** Shared EditAnywhere reflection filters for System and Emitter (settings ...) blocks. */
+	bool ShouldSerializeSystemSettingProperty(const FProperty* Prop);
+	bool ShouldSerializeEmitterSettingProperty(const FProperty* Prop);
+
 	/**
 	 * Decompiles a UNiagaraSystem (or single Scope: "" / "system" / "scratch-pad/<Name>" / "emitter/<Name>")
 	 * into canonical S-expression FDslForms.

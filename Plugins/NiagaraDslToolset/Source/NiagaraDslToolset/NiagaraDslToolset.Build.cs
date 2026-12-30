@@ -20,9 +20,14 @@ public class NiagaraDslToolset : ModuleRules
 		bool bHasNiagaraExternalEdit =
 			File.Exists(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "NiagaraEditor", "Public", "NiagaraExternalSystemEditorUtilities.h"));
 
+		bool bHasNiagaraDataChannelAsset =
+			File.Exists(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "Niagara", "Public", "NiagaraDataChannelAsset.h")) &&
+			File.Exists(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "Niagara", "Public", "NiagaraDataChannelVariable.h"));
+
 		PublicDefinitions.Add("NIAGARA_DSL_USE_NATIVE_GRAPHDSL=" + (bUseNativeGraphDsl ? "1" : "0"));
 		PublicDefinitions.Add("WITH_NIAGARA_STATELESS=" + (bHasNiagaraStateless ? "1" : "0"));
 		PublicDefinitions.Add("WITH_NIAGARA_EXTERNAL_EDIT=" + (bHasNiagaraExternalEdit ? "1" : "0"));
+		PublicDefinitions.Add("WITH_NIAGARA_DATA_CHANNEL_ASSET=" + (bHasNiagaraDataChannelAsset ? "1" : "0"));
 
 		PublicDependencyModuleNames.AddRange(new string[]
 		{

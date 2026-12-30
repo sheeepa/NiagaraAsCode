@@ -7,17 +7,24 @@
 #include "NiagaraDslNiagaraBridge.h"
 #include "NiagaraDslRaise.h"
 #include "NiagaraDslScratchPad.h"
+#include "NiagaraDslSupportAssets.h"
 #include "NiagaraDslToolset.h"
 #include "NiagaraDslValueCodec.h"
 #include "GraphDsl/GraphDslLowerKit.h"
 #include "GraphDsl/GraphDslSchemaForms.h"
 #include "EdGraphSchema_Niagara.h"
 #include "NiagaraDataInterface.h"
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+#include "NiagaraDataChannel.h"
+#include "NiagaraDataChannelAsset.h"
+#endif
+#include "NiagaraEffectType.h"
 #include "NiagaraEmitter.h"
 #if WITH_NIAGARA_EXTERNAL_EDIT
 #include "NiagaraExternalSystemEditorUtilities.h"
 #endif
 #include "NiagaraGraph.h"
+#include "NiagaraParameterCollection.h"
 #include "NiagaraRendererProperties.h"
 #include "NiagaraScript.h"
 #include "NiagaraScriptSource.h"
@@ -31,7 +38,7 @@ namespace UE::GraphDsl::NiagaraDsl
 			OutError = FGraphDslError::Make(
 				ErrorCodes::InvalidAsset,
 				EGraphDslErrorKind::BadArgs,
-				FString::Printf(TEXT("Expected a UNiagaraSystem, UNiagaraEmitter, or standalone UNiagaraScript asset, got '%s'."),
+				FString::Printf(TEXT("Expected a UNiagaraSystem, UNiagaraEmitter, UNiagaraScript, UNiagaraEffectType, UNiagaraParameterCollection, UNiagaraParameterCollectionInstance, or UNiagaraDataChannelAsset, got '%s'."),
 					Asset ? *Asset->GetClass()->GetName() : TEXT("null")));
 		}
 
@@ -133,6 +140,12 @@ namespace UE::GraphDsl::NiagaraDsl
 			UNiagaraSystem::StaticClass(),
 			UNiagaraEmitter::StaticClass(),
 			UNiagaraScript::StaticClass(),
+			UNiagaraEffectType::StaticClass(),
+			UNiagaraParameterCollection::StaticClass(),
+			UNiagaraParameterCollectionInstance::StaticClass(),
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+			UNiagaraDataChannelAsset::StaticClass(),
+#endif
 		};
 
 		// Top-level independently diffable & rebuildable containers.
@@ -141,6 +154,10 @@ namespace UE::GraphDsl::NiagaraDsl
 			TEXT("scratch-pad"),
 			TEXT("emitter"),
 			TEXT("script"),
+			TEXT("effect-type"),
+			TEXT("param-collection"),
+			TEXT("param-collection-instance"),
+			TEXT("data-channel"),
 		};
 
 		// Body section statements (strictly disjoint from ContainerHeads, ValueFormHeads, and 17 core reserved heads).
@@ -180,6 +197,10 @@ namespace UE::GraphDsl::NiagaraDsl
 			TEXT("scratch-pad"),
 			TEXT("emitter"),
 			TEXT("script"),
+			TEXT("effect-type"),
+			TEXT("param-collection"),
+			TEXT("param-collection-instance"),
+			TEXT("data-channel"),
 			TEXT("user-vars"),
 			TEXT("stage"),
 			TEXT("event-handler"),
@@ -199,6 +220,10 @@ namespace UE::GraphDsl::NiagaraDsl
 			TEXT("scratch-pad"),
 			TEXT("emitter"),
 			TEXT("script"),
+			TEXT("effect-type"),
+			TEXT("param-collection"),
+			TEXT("param-collection-instance"),
+			TEXT("data-channel"),
 			TEXT("settings"),
 			TEXT("user-vars"),
 			TEXT("var"),
@@ -266,6 +291,24 @@ namespace UE::GraphDsl::NiagaraDsl
 			OutForms.Add(MoveTemp(ScriptForm));
 			return true;
 		}
+		if (UNiagaraEffectType* EffectType = Cast<UNiagaraEffectType>(Asset))
+		{
+			return SupportAssets::RaiseEffectType(*EffectType, Scope, OutForms, OutError);
+		}
+		if (UNiagaraParameterCollection* Collection = Cast<UNiagaraParameterCollection>(Asset))
+		{
+			return SupportAssets::RaiseParameterCollection(*Collection, Scope, OutForms, OutError);
+		}
+		if (UNiagaraParameterCollectionInstance* Instance = Cast<UNiagaraParameterCollectionInstance>(Asset))
+		{
+			return SupportAssets::RaiseParameterCollectionInstance(*Instance, Scope, OutForms, OutError);
+		}
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		if (UNiagaraDataChannelAsset* DataChannel = Cast<UNiagaraDataChannelAsset>(Asset))
+		{
+			return SupportAssets::RaiseDataChannel(*DataChannel, Scope, OutForms, OutError);
+		}
+#endif
 		ReportInvalidAssetType(Asset, OutError);
 		return false;
 	}
@@ -307,6 +350,24 @@ namespace UE::GraphDsl::NiagaraDsl
 			}
 			return ScratchPad::LowerStandaloneScript(*Script, *Docs[0].Form, OutError);
 		}
+		if (UNiagaraEffectType* EffectType = Cast<UNiagaraEffectType>(Asset))
+		{
+			return SupportAssets::LowerEffectType(*EffectType, Forms, OutError);
+		}
+		if (UNiagaraParameterCollection* Collection = Cast<UNiagaraParameterCollection>(Asset))
+		{
+			return SupportAssets::LowerParameterCollection(*Collection, Forms, OutError);
+		}
+		if (UNiagaraParameterCollectionInstance* Instance = Cast<UNiagaraParameterCollectionInstance>(Asset))
+		{
+			return SupportAssets::LowerParameterCollectionInstance(*Instance, Forms, OutError);
+		}
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		if (UNiagaraDataChannelAsset* DataChannel = Cast<UNiagaraDataChannelAsset>(Asset))
+		{
+			return SupportAssets::LowerDataChannel(*DataChannel, Forms, OutError);
+		}
+#endif
 		ReportInvalidAssetType(Asset, OutError);
 		return false;
 	}
@@ -348,6 +409,36 @@ namespace UE::GraphDsl::NiagaraDsl
 				? EGraphDslOpResult::Succeeded
 				: EGraphDslOpResult::Failed;
 		}
+		if (UNiagaraEffectType* EffectType = Cast<UNiagaraEffectType>(Asset))
+		{
+			TArray<FDslForm> Single = { EntryForm };
+			return SupportAssets::LowerEffectType(*EffectType, Single, OutError)
+				? EGraphDslOpResult::Succeeded
+				: EGraphDslOpResult::Failed;
+		}
+		if (UNiagaraParameterCollection* Collection = Cast<UNiagaraParameterCollection>(Asset))
+		{
+			TArray<FDslForm> Single = { EntryForm };
+			return SupportAssets::LowerParameterCollection(*Collection, Single, OutError)
+				? EGraphDslOpResult::Succeeded
+				: EGraphDslOpResult::Failed;
+		}
+		if (UNiagaraParameterCollectionInstance* Instance = Cast<UNiagaraParameterCollectionInstance>(Asset))
+		{
+			TArray<FDslForm> Single = { EntryForm };
+			return SupportAssets::LowerParameterCollectionInstance(*Instance, Single, OutError)
+				? EGraphDslOpResult::Succeeded
+				: EGraphDslOpResult::Failed;
+		}
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		if (UNiagaraDataChannelAsset* DataChannel = Cast<UNiagaraDataChannelAsset>(Asset))
+		{
+			TArray<FDslForm> Single = { EntryForm };
+			return SupportAssets::LowerDataChannel(*DataChannel, Single, OutError)
+				? EGraphDslOpResult::Succeeded
+				: EGraphDslOpResult::Failed;
+		}
+#endif
 		ReportInvalidAssetType(Asset, OutError);
 		return EGraphDslOpResult::Failed;
 	}
@@ -406,6 +497,16 @@ namespace UE::GraphDsl::NiagaraDsl
 		else if (UNiagaraScript* Script = Cast<UNiagaraScript>(Asset))
 		{
 			Bridge::CompileStandaloneScriptSynchronously(*Script, /*bForce=*/true, CompileResult);
+		}
+		else if (Cast<UNiagaraEffectType>(Asset)
+			|| Cast<UNiagaraParameterCollection>(Asset)
+			|| Cast<UNiagaraParameterCollectionInstance>(Asset)
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+			|| Cast<UNiagaraDataChannelAsset>(Asset)
+#endif
+			)
+		{
+			return true;
 		}
 		else
 		{
@@ -498,6 +599,26 @@ namespace UE::GraphDsl::NiagaraDsl
 				return BuildClassSchema(StatelessClass, OutSchema);
 			}
 		}
+
+		// 2C. Try UNiagaraEffectType / UNiagaraSystem / UNiagaraDataChannel schema lookups.
+		if (NodeType.Equals(TEXT("NiagaraEffectType"), ESearchCase::IgnoreCase)
+			|| NodeType.Equals(TEXT("UNiagaraEffectType"), ESearchCase::IgnoreCase)
+			|| NodeType.Equals(TEXT("effect-type"), ESearchCase::IgnoreCase))
+		{
+			return BuildClassSchema(UNiagaraEffectType::StaticClass(), OutSchema);
+		}
+		if (NodeType.Equals(TEXT("NiagaraSystem"), ESearchCase::IgnoreCase)
+			|| NodeType.Equals(TEXT("UNiagaraSystem"), ESearchCase::IgnoreCase)
+			|| NodeType.Equals(TEXT("system"), ESearchCase::IgnoreCase))
+		{
+			return BuildClassSchema(UNiagaraSystem::StaticClass(), OutSchema);
+		}
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		if (UClass* DcClass = Bridge::ResolveSubclassByName(NodeType, UNiagaraDataChannel::StaticClass()))
+		{
+			return BuildClassSchema(DcClass, OutSchema);
+		}
+#endif
 
 		// 3. Try Module UNiagaraScript.
 		auto CollectGraphScriptInputs = [](const UNiagaraScript* InScript, TArray<FDslForm>& InDecls, TArray<FString>& DeterminingKeys, TSet<FString>& SeenNames)

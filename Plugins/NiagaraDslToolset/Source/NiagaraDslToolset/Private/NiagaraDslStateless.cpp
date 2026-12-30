@@ -35,7 +35,25 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 			if (!Prop || !Prop->HasAnyPropertyFlags(CPF_Edit)) return false;
 			if (Prop->HasAnyPropertyFlags(CPF_Transient | CPF_Deprecated | CPF_EditConst | CPF_DisableEditOnInstance)) return false;
 			const FName Name = Prop->GetFName();
-			if (Name == TEXT("bIsEnabled") || Name == TEXT("OuterEmitterVersion") || Name == TEXT("Platforms")) return false;
+			if (Name == TEXT("bIsEnabled") || Name == TEXT("OuterEmitterVersion")) return false;
+			return true;
+		}
+
+		// Full EditAnywhere reflection for UNiagaraStatelessEmitter settings (EmitterState, Platforms, ScalabilityOverrides, etc.).
+		bool ShouldSerializeStatelessSettingProp(const FProperty* Prop)
+		{
+			if (!Prop || !Prop->HasAnyPropertyFlags(CPF_Edit)) return false;
+			if (Prop->HasAnyPropertyFlags(CPF_Transient | CPF_Deprecated | CPF_EditConst | CPF_DisableEditOnInstance | CPF_InstancedReference | CPF_ContainsInstancedReference)) return false;
+			const FName Name = Prop->GetFName();
+			if (Name == TEXT("SpawnInfos")
+				|| Name == TEXT("Modules")
+				|| Name == TEXT("RendererProperties")
+				|| Name == TEXT("TemplateAssetDescription")
+				|| Name == TEXT("PreviewMoviePath")
+				|| Name == TEXT("bIsInheritable"))
+			{
+				return false;
+			}
 			return true;
 		}
 
@@ -56,19 +74,6 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 			{
 				EnabledProp->SetPropertyValue_InContainer(ModuleObj, bEnabled);
 			}
-		}
-
-		const TArray<FName>& GetStatelessEmitterSettingNames()
-		{
-			static const TArray<FName> Names = {
-				FName(TEXT("bDeterministic")),
-				FName(TEXT("RandomSeed")),
-				FName(TEXT("FixedBounds")),
-				FName(TEXT("bForceOutputAllAttributes")),
-				FName(TEXT("bForceOutputUniqueID")),
-				FName(TEXT("AllowedFeatureMask")),
-			};
-			return Names;
 		}
 
 		// Strips ExplicitEmitter bindings on stateless renderers (matches UNiagaraStatelessEmitter::AddRenderer).
@@ -127,21 +132,34 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 			EmitterItems.Add(FDslForm::MakeBool(false));
 		}
 
-		// 1. Non-default Stateless emitter settings.
+		// 1. Non-default Stateless emitter settings (full EditAnywhere reflection).
 		{
+			const UObject* EmitterDefault = NewObject<UObject>(GetTransientPackage(), const_cast<UClass*>(EmitterClass));
 			TArray<FDslForm> SettingItems;
 			SettingItems.Add(FDslForm::MakeSymbol(TEXT("settings")));
 			FString Err;
-			for (const FName PropName : GetStatelessEmitterSettingNames())
+			for (TFieldIterator<FProperty> It(EmitterClass); It; ++It)
 			{
-				if (const FProperty* Prop = EmitterClass->FindPropertyByName(PropName))
+				const FProperty* Prop = *It;
+				if (!ShouldSerializeStatelessSettingProp(Prop)) continue;
+				// Omit default EmitterTemplate unless overridden from a freshly constructed stateless emitter.
+				if (Prop->GetFName() == TEXT("EmitterTemplate"))
 				{
-					FDslForm PropForm;
-					if (Props::ReadProperty(EmitterObj, Prop, EmitterCDO, PropForm, Err, &Hooks) == Props::EReadResult::Value)
+					const FObjectPropertyBase* ObjProp = CastField<FObjectPropertyBase>(Prop);
+					const UObject* CurTpl = ObjProp ? ObjProp->GetObjectPropertyValue_InContainer(EmitterObj) : nullptr;
+					const UObject* DefTpl = ObjProp ? ObjProp->GetObjectPropertyValue_InContainer(EmitterDefault) : nullptr;
+					if (CurTpl == DefTpl
+						|| (CurTpl && (CurTpl->GetClass()->GetName().Equals(TEXT("NiagaraStatelessEmitterDefault"), ESearchCase::IgnoreCase)
+							|| CurTpl->GetClass()->GetName().Equals(TEXT("NiagaraStatelessEmitterDefaultTemplate"), ESearchCase::IgnoreCase))))
 					{
-						SettingItems.Add(Values::KeywordName(Prop->GetName()));
-						SettingItems.Add(MoveTemp(PropForm));
+						continue;
 					}
+				}
+				FDslForm PropForm;
+				if (Props::ReadProperty(EmitterObj, Prop, EmitterDefault ? EmitterDefault : EmitterCDO, PropForm, Err, &Hooks) == Props::EReadResult::Value)
+				{
+					SettingItems.Add(Values::KeywordName(Prop->GetName()));
+					SettingItems.Add(MoveTemp(PropForm));
 				}
 			}
 			if (SettingItems.Num() > 1)
@@ -341,7 +359,7 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 			}
 		}
 
-		// 1. Settings (reset omitted whitelisted properties to CDO defaults).
+		// 1. Settings (full EditAnywhere reflection; omitted props reset to default except EmitterTemplate).
 		{
 			TMap<FString, const FDslForm*> SettingMap;
 			if (SettingsForm)
@@ -354,11 +372,12 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 				}
 				for (const auto& P : Pairs) { SettingMap.Add(P.Key, P.Value); }
 			}
+			const UObject* EmitterDefault = NewObject<UObject>(GetTransientPackage(), const_cast<UClass*>(EmitterClass));
 			TSet<FString> Applied;
-			for (const FName PropName : GetStatelessEmitterSettingNames())
+			for (TFieldIterator<FProperty> It(EmitterClass); It; ++It)
 			{
-				FProperty* Prop = EmitterClass->FindPropertyByName(PropName);
-				if (!Prop) continue;
+				FProperty* Prop = *It;
+				if (!ShouldSerializeStatelessSettingProp(Prop)) continue;
 				if (const FDslForm* const* Val = SettingMap.Find(Prop->GetName()))
 				{
 					FString Err;
@@ -370,9 +389,10 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 					}
 					Applied.Add(Prop->GetName());
 				}
-				else
+				else if (Prop->GetFName() != TEXT("EmitterTemplate"))
 				{
-					Prop->CopyCompleteValue(Prop->ContainerPtrToValuePtr<void>(EmitterObj), Prop->ContainerPtrToValuePtr<const void>(EmitterCDO));
+					const UObject* DefSrc = EmitterDefault ? EmitterDefault : EmitterCDO;
+					Prop->CopyCompleteValue(Prop->ContainerPtrToValuePtr<void>(EmitterObj), Prop->ContainerPtrToValuePtr<const void>(DefSrc));
 				}
 			}
 			for (const auto& P : SettingMap)
@@ -380,7 +400,7 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 				if (!Applied.Contains(P.Key))
 				{
 					OutError = FGraphDslError::Make(ErrorCodes::UnknownProperty, EGraphDslErrorKind::BadArgs,
-						FString::Printf(TEXT("Unknown stateless emitter setting '%s'."), *P.Key), FString(), P.Value->Line);
+						FString::Printf(TEXT("Unknown or non-editable stateless emitter setting '%s'."), *P.Key), FString(), P.Value->Line);
 					return false;
 				}
 			}

@@ -1,5 +1,8 @@
 #include "NiagaraDslLower.h"
 #include "NiagaraDslCompat.h"
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
+#include "UObject/PropertyOptional.h"
+#endif
 
 #include "NiagaraDslComments.h"
 #include "NiagaraDslDocs.h"
@@ -32,6 +35,34 @@ namespace UE::GraphDsl::NiagaraDsl
 {
 	namespace
 	{
+		bool WriteSettingPropertyWithOptional(
+			FProperty* Prop,
+			void* ValuePtr,
+			const FDslForm& Form,
+			FString& OutError,
+			const Props::FDslPropertyCodecHooks* Hooks,
+			UObject* OwnerObj)
+		{
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
+			if (FOptionalProperty* OptProp = CastField<FOptionalProperty>(Prop))
+			{
+				if (Form.Kind == EDslFormKind::Symbol && (Form.StringValue.Equals(TEXT("null"), ESearchCase::IgnoreCase) || Form.StringValue.Equals(TEXT("None"), ESearchCase::IgnoreCase)))
+				{
+					OptProp->MarkUnset(ValuePtr);
+					return true;
+				}
+				void* InnerPtr = OptProp->MarkSetAndGetInitializedValuePointerToReplace(ValuePtr);
+				if (!Props::WritePropertyValue(OptProp->GetValueProperty(), InnerPtr, Form, OutError, Hooks, OwnerObj))
+				{
+					OptProp->MarkUnset(ValuePtr);
+					return false;
+				}
+				return true;
+			}
+#endif
+			return Props::WritePropertyValue(Prop, ValuePtr, Form, OutError, Hooks, OwnerObj);
+		}
+
 		bool ParseRendererPropertiesObject(
 			UNiagaraRendererProperties& Renderer,
 			const Codec::FNiagaraEmitterContext& VersionedEmitter,
@@ -87,7 +118,7 @@ namespace UE::GraphDsl::NiagaraDsl
 					continue;
 				}
 				const FName PName = Prop->GetFName();
-				if (PName == TEXT("bIsEnabled") || PName == TEXT("OuterEmitterVersion") || PName == TEXT("Platforms"))
+				if (PName == TEXT("bIsEnabled") || PName == TEXT("OuterEmitterVersion"))
 				{
 					continue;
 				}
@@ -929,7 +960,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				}
 			}
 
-			// 1. Apply system settings (resetting omitted whitelisted props to CDO defaults).
+			// 1. Apply system settings (full EditAnywhere reflection; omitted editable props reset to CDO defaults).
 			{
 				TMap<FString, const FDslForm*> SettingMap;
 				if (SettingsForm)
@@ -945,21 +976,18 @@ namespace UE::GraphDsl::NiagaraDsl
 
 				const UNiagaraSystem* CDO = GetDefault<UNiagaraSystem>();
 				Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks();
-				static const TArray<FName> WhitelistedProps = {
-					FName(TEXT("bFixedBounds")), FName(TEXT("FixedBounds")), FName(TEXT("bFixedTickDelta")),
-					FName(TEXT("FixedTickDeltaTime")), FName(TEXT("WarmupTime")), FName(TEXT("WarmupTickCount")),
-					FName(TEXT("WarmupTickDelta")), FName(TEXT("bDeterminism")), FName(TEXT("RandomSeed")),
-					FName(TEXT("bSupportLargeWorldCoordinates")), FName(TEXT("bAutoDeactivate")),
-				};
 				TSet<FString> Applied;
-				for (const FName PropName : WhitelistedProps)
+				for (TFieldIterator<FProperty> It(UNiagaraSystem::StaticClass()); It; ++It)
 				{
-					FProperty* Prop = UNiagaraSystem::StaticClass()->FindPropertyByName(PropName);
-					if (!Prop) continue;
+					FProperty* Prop = *It;
+					if (!ShouldSerializeSystemSettingProperty(Prop))
+					{
+						continue;
+					}
 					if (const FDslForm* const* Val = SettingMap.Find(Prop->GetName()))
 					{
 						FString Err;
-						if (!Props::WriteProperty(&System, Prop, **Val, Err, &Hooks))
+						if (!WriteSettingPropertyWithOptional(Prop, Prop->ContainerPtrToValuePtr<void>(&System), **Val, Err, &Hooks, &System))
 						{
 							Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
 								FString::Printf(TEXT("System setting '%s': %s"), *Prop->GetName(), *Err), FString(), (*Val)->Line);
@@ -972,12 +1000,14 @@ namespace UE::GraphDsl::NiagaraDsl
 						Prop->CopyCompleteValue(Prop->ContainerPtrToValuePtr<void>(&System), Prop->ContainerPtrToValuePtr<const void>(CDO));
 					}
 				}
+				FPropertyChangedEvent SettingsPropEvent(nullptr, EPropertyChangeType::ValueSet);
+				System.PostEditChangeProperty(SettingsPropEvent);
 				for (const auto& P : SettingMap)
 				{
 					if (!Applied.Contains(P.Key))
 					{
 						Diag.Fail(ErrorCodes::UnknownProperty, EGraphDslErrorKind::BadArgs,
-							FString::Printf(TEXT("Unknown system setting '%s'."), *P.Key), FString(), P.Value->Line);
+							FString::Printf(TEXT("Unknown or non-editable system setting '%s'."), *P.Key), FString(), P.Value->Line);
 						return false;
 					}
 				}
@@ -1408,7 +1438,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				}
 			}
 
-			// 1. Apply Emitter Settings.
+			// 1. Apply Emitter Settings (full EditAnywhere reflection).
 			{
 				TMap<FString, const FDslForm*> SettingMap;
 				if (SettingsForm)
@@ -1426,21 +1456,18 @@ namespace UE::GraphDsl::NiagaraDsl
 				const UScriptStruct* DataStruct = FVersionedNiagaraEmitterData::StaticStruct();
 				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
 				Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks(EmitterBase);
-				static const TArray<FName> WhitelistedProps = {
-					FName(TEXT("SimTarget")), FName(TEXT("bLocalSpace")), FName(TEXT("bDeterminism")),
-					FName(TEXT("RandomSeed")), FName(TEXT("AllocationMode")), FName(TEXT("PreAllocationCount")),
-					FName(TEXT("CalculateBoundsMode")), FName(TEXT("FixedBounds")), FName(TEXT("bRequiresPersistentIDs")),
-					FName(TEXT("bInterpolatedSpawning")), FName(TEXT("bGpuAlwaysRunAllStages")), FName(TEXT("MaxGPUParticlesSpawnPerFrame")),
-				};
 				TSet<FString> Applied;
-				for (const FName PropName : WhitelistedProps)
+				for (TFieldIterator<FProperty> It(DataStruct); It; ++It)
 				{
-					FProperty* Prop = DataStruct->FindPropertyByName(PropName);
-					if (!Prop) continue;
+					FProperty* Prop = *It;
+					if (!ShouldSerializeEmitterSettingProperty(Prop))
+					{
+						continue;
+					}
 					if (const FDslForm* const* Val = SettingMap.Find(Prop->GetName()))
 					{
 						FString Err;
-						if (!Props::WritePropertyValue(Prop, Prop->ContainerPtrToValuePtr<void>(EmitterData), **Val, Err, &Hooks, VersionedEmitter.Emitter))
+						if (!WriteSettingPropertyWithOptional(Prop, Prop->ContainerPtrToValuePtr<void>(EmitterData), **Val, Err, &Hooks, VersionedEmitter.Emitter))
 						{
 							Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
 								FString::Printf(TEXT("Emitter '%s' setting '%s': %s"), *EmitterName.ToString(), *Prop->GetName(), *Err),
@@ -1459,7 +1486,7 @@ namespace UE::GraphDsl::NiagaraDsl
 					if (!Applied.Contains(P.Key))
 					{
 						Diag.Fail(ErrorCodes::UnknownProperty, EGraphDslErrorKind::BadArgs,
-							FString::Printf(TEXT("Unknown emitter setting '%s'."), *P.Key), FString(), P.Value->Line);
+							FString::Printf(TEXT("Unknown or non-editable emitter setting '%s'."), *P.Key), FString(), P.Value->Line);
 						return false;
 					}
 				}

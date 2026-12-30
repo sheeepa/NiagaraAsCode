@@ -4,19 +4,22 @@ description: >-
   Author, read, edit, compile, diff, and Git-sync Unreal Engine 5.3–5.9+ Niagara assets using the
   `NiagaraDslToolset` plugin (`.ndsl` S-expression text DSL). Covers full
   `UNiagaraSystem`, standalone `UNiagaraEmitter` templates & `(inherits ...)`, standalone
-  `UNiagaraScript` (`Module`/`DynamicInput`/`Function`), Scratch Pad 2D graphs with multi-line
-  `CustomHlsl` & `StaticSwitch`, Stateless/Lightweight emitters (UE 5.7+), Event Handlers, GPU
-  Simulation Stages, UserVars/NDC, in-place module reordering, persistent non-compiled `;`
-  comments, and `.ndsl` Git disk mirroring. Activate whenever the user asks to create, read,
-  modify, debug, refactor, diff, export, import, or review any UE 5.3–5.9+ Niagara asset or `.ndsl`
-  file via `NiagaraDslToolset`.
+  `UNiagaraScript` (`Module`/`DynamicInput`/`Function`), `UNiagaraEffectType`,
+  `UNiagaraParameterCollection`, `UNiagaraParameterCollectionInstance`, `UNiagaraDataChannelAsset`
+  (UE 5.4+), full `EditAnywhere` System/Emitter/Stateless settings reflection, Scratch Pad 2D graphs
+  with all 25 UE `UNiagaraNode` classes (multi-line `CustomHlsl`, `StaticSwitch`, `Convert`,
+  `Select`, `MapFor`, `ReadDataSet`/`WriteDataSet`), Stateless/Lightweight emitters (UE 5.7+), Event
+  Handlers, GPU Simulation Stages, Scalability & Platforms, UserVars/NDC, in-place module reordering,
+  persistent non-compiled `;` comments, and `.ndsl` Git disk mirroring. Activate whenever the user
+  asks to create, read, modify, debug, refactor, diff, export, import, or review any UE 5.3–5.9+
+  Niagara asset or `.ndsl` file via `NiagaraDslToolset`.
 ---
 
 # NiagaraAsCode — `NiagaraDslToolset` Plugin Usage Skill
 
 Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as canonical `.ndsl` text via the `NiagaraDslToolset` plugin—with transactional rollback, `Revision` concurrency locking, live open-editor ViewModel sync, and Git-ready `.ndsl` disk mirroring.
 
-> **Plugin Scope**: `NiagaraDslToolset` translates between UE Niagara assets (`UNiagaraSystem`, `UNiagaraEmitter`, `UNiagaraScript`) and `.ndsl` text. External Materials, Textures, and Meshes are out of scope—reference existing UE asset paths (e.g. `"/Game/.../M_MyMat.M_MyMat"` or `"/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"`).
+> **Plugin Scope**: `NiagaraDslToolset` translates bidirectionally between 7 UE Niagara runtime/authoring asset types (`UNiagaraSystem`, `UNiagaraEmitter`, `UNiagaraScript`, `UNiagaraEffectType`, `UNiagaraParameterCollection`, `UNiagaraParameterCollectionInstance`, and UE 5.4+ `UNiagaraDataChannelAsset`) and `.ndsl` text. Out of scope: non-Niagara assets (Materials, Textures, Meshes, Audio — referenced by path only), binary baked caches (`NiagaraSimCache`, `VolumeCache`), editor QA/autocomplete assets (`NiagaraValidationRuleSet`, `NiagaraParameterDefinitions`, `NiagaraStatelessEmitterTemplate`), and module packaging hint metadata (`ProvidedDependencies`/`RequiredDependencies`).
 
 ---
 
@@ -32,7 +35,7 @@ Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as ca
 
 ---
 
-## 1. Tool Surface (`NiagaraDslToolset.NiagaraDslToolset` — 14 Functions)
+## 1. Tool Surface (`NiagaraDslToolset.NiagaraDslToolset` — 18 Functions)
 
 > **Exact MCP Call Convention (UE 5.3 – 5.9+)**: Always pass `toolset_name: "NiagaraDslToolset.NiagaraDslToolset"` and **exact `camelCase` JSON keys** (strict schema enforces `additionalProperties: false`). In UE Python, use `unreal.NiagaraDslToolset.<snake_case>(...)`.
 
@@ -41,16 +44,20 @@ Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as ca
 | **Create** | `CreateSystem` | `assetName`, `folderPath` | Creates empty `UNiagaraSystem` → returns canonical `AssetPath` |
 | **Create** | `CreateEmitter` | `assetName`, `folderPath`, `parentEmitterPath?` | Creates standalone `UNiagaraEmitter` (empty or inheriting parent) |
 | **Create** | `CreateScript` | `assetName`, `folderPath`, `usage?` (`"Module"`\|`"DynamicInput"`\|`"Function"`) | Creates standalone `UNiagaraScript` |
-| **Read/Write** | `Read` | `assetPath`, `scope?` | Reads canonical `.ndsl` + `revision` token (System/Emitter/Script) |
+| **Create** | `CreateEffectType` | `assetName`, `folderPath` | Creates standalone `UNiagaraEffectType` (scalability, culling, budget, significance) |
+| **Create** | `CreateParameterCollection` | `assetName`, `folderPath`, `namespace?` | Creates standalone `UNiagaraParameterCollection` (global shared parameters) |
+| **Create** | `CreateParameterCollectionInstance` | `assetName`, `folderPath`, `collectionPath?` | Creates standalone `UNiagaraParameterCollectionInstance` (per-system/biome overrides) |
+| **Create** | `CreateDataChannel` | `assetName`, `folderPath`, `channelClass?` | Creates standalone `UNiagaraDataChannelAsset` (UE 5.4+, Global/Islands/GameplayBurst) |
+| **Read/Write** | `Read` | `assetPath`, `scope?` | Reads canonical `.ndsl` + `revision` token (all 7 asset types) |
 | **Read/Write** | `Write` | `assetPath`, `dsl`, `scope?` | Full-scope transactional write (upserts entries; auto-rollbacks on compile error) |
 | **Read/Write** | `Edit` | `assetPath`, `edits: [{oldString, newString, bReplaceAll?}]`, `revision`, `scope?` | Ordered exact string replacements guarded by `revision` |
 | **Compile** | `Compile` | `assetPath`, `bWaitForGPUShaders?` (`true`), `bForce?` (`false`) | Synchronous compile + GPU compute shader wait + `errors`/`warnings` |
 | **Inspect** | `Docs` | `{}` | Returns live GraphDsl + NiagaraDsl dialect documentation |
-| **Inspect** | `Schema` | `assetPath`, `nodeType` | Inspects inputs, types, enums, StaticSwitches for Module/DynamicInput/Renderer/DI/StatelessModule |
-| **Inspect** | `Diff` | `oldAssetPath`, `newAssetPath` | Canonical unified line diff between two Systems, Emitters, or Scripts |
+| **Inspect** | `Schema` | `assetPath`, `nodeType` | Inspects inputs, types, enums, StaticSwitches for Module/DynamicInput/Renderer/DI/StatelessModule/System/EffectType/DataChannel |
+| **Inspect** | `Diff` | `oldAssetPath`, `newAssetPath` | Canonical unified line diff between any two supported Niagara assets |
 | **Git Sync** | `ExportToFile` | `assetPath`, `filePath?` | Exports asset to `<ProjectDir>/NiagaraDsl/.../*.ndsl` (or explicit path) |
-| **Git Sync** | `ImportFromFile` | `filePath`, `assetPath?`, `bCreateIfMissing?` (`true`) | Imports `.ndsl` file transactionally (auto-creates System/Emitter/Script) |
-| **Git Sync** | `SyncFolderToDisk` | `contentFolder?` (`"/Game"`), `diskFolder?` | Batch-exports all Niagara assets under `contentFolder` to `.ndsl` |
+| **Git Sync** | `ImportFromFile` | `filePath`, `assetPath?`, `bCreateIfMissing?` (`true`) | Imports `.ndsl` file transactionally (auto-creates all 7 supported asset types) |
+| **Git Sync** | `SyncFolderToDisk` | `contentFolder?` (`"/Game"`), `diskFolder?` | Batch-exports all supported Niagara assets under `contentFolder` to `.ndsl` |
 | **Git Sync** | `SetDiskSyncOptions` | `bAutoExportOnAssetSave?`, `bAutoImportOnDiskChange?`, `mirrorRootDir?` | Toggles auto-export on UE save and optional reverse file watcher |
 
 ---
@@ -78,8 +85,11 @@ Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as ca
 | System-local custom graph / multi-line HLSL | Embedded Scratch Pad | `(scratch-pad `Name` (bind ...))` mounted via `:script "scratch-pad/Name"` |
 | Project-wide reusable Module / DynamicInput / Function | Standalone `UNiagaraScript` | `CreateScript(...)` → `(script `Name` :usage "Module" ... (bind `sw_1` (`StaticSwitch` ...)))` |
 | Project-wide reusable Emitter template | Standalone `UNiagaraEmitter` + Inheritance | `CreateEmitter(...)` → child emitter uses `(inherits "/Game/.../NE_Base.NE_Base")` |
+| Distance/budget culling & platform scalability | Standalone `UNiagaraEffectType` + System/Emitter `(settings ...)` | `CreateEffectType(...)` → `(effect-type ...)` referenced via System `:`EffectType`` |
+| Global shared VFX parameters & biome overrides | `UNiagaraParameterCollection` & `UNiagaraParameterCollectionInstance` | `CreateParameterCollection(...)` → `(param-collection ...)` / `CreateParameterCollectionInstance(...)` → `(param-collection-instance ...)` |
+| Gameplay ↔ Niagara / cross-system data bus (UE 5.4+) | Standalone `UNiagaraDataChannelAsset` | `CreateDataChannel(...)` → `(data-channel `Name` :class "NiagaraDataChannel_Global" (var ...))` |
 
-> **Engine Limits**: Unreal Engine does not support standalone Stateless `.uasset` emitter files—Stateless mode is supported only inside `UNiagaraSystem` on **UE 5.7+** (UE 5.3–5.6 engines lack `NiagaraStatelessEmitter` and return a clear diagnostic error if `:mode "Stateless"` is authored).
+> **Engine Limits**: Stateless mode (`:mode "Stateless"`) requires **UE 5.7+** inside `UNiagaraSystem`; standalone `UNiagaraDataChannelAsset` (`CreateDataChannel` / `(data-channel ...)`) requires **UE 5.4+** (UE 5.3 returns a clear diagnostic error instead of crashing).
 
 ---
 

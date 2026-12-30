@@ -200,6 +200,44 @@ STATELESS / LIGHTWEIGHT EMITTERS
       (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties"
         :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
 
+EFFECT TYPE, PARAMETER COLLECTION, NPCI & DATA CHANNEL ASSETS
+
+Standalone `UNiagaraEffectType` (`CreateEffectType(Name, Folder)`):
+
+    (effect-type `ET_CombatVFX`
+      :significance-handler "NiagaraSignificanceHandlerDistance"
+      :`UpdateFrequency` "SpawnOnly"
+      :`CullReaction` "DeactivateImmediate"
+      :`bAllowCullingForLocalPlayers` false
+      :`SystemScalabilitySettings` ...)
+
+Standalone `UNiagaraParameterCollection` (`CreateParameterCollection(Name, Folder, Namespace)`):
+
+    (param-collection `NPC_Weather`
+      :namespace `Weather`
+      (var `NPC.Weather.WindStrength` :type "Float" :default 12.5)
+      (var `NPC.Weather.WindDir` :type "Vector" :default [1.0 0.0 0.0]))
+
+Standalone `UNiagaraParameterCollectionInstance` (`CreateParameterCollectionInstance(Name, Folder, CollectionPath)`):
+
+    (param-collection-instance `NPCI_DesertWeather`
+      :collection "/Game/VFX/NPC_Weather.NPC_Weather"
+      (var `NPC.Weather.WindStrength` :type "Float" :default 45.0))
+
+Standalone `UNiagaraDataChannelAsset` (`CreateDataChannel(Name, Folder, ChannelClass)`, UE 5.4+):
+
+    (data-channel `NDC_Impacts`
+      :class "NiagaraDataChannel_Global"
+      :`bKeepPreviousFrameData` true
+      (var `Position` :type "Position")
+      (var `Normal` :type "Vector")
+      (var `Impulse` :type "Float"))
+
+System, Standard Emitter, and Stateless Emitter `(settings ...)` use full `EditAnywhere` property
+reflection — automatically covering EffectType, ScalabilityOverrides, Platforms, Render overrides
+(`bOverrideCastShadow`/`bCastShadow`, `TranslucencySortPriority`, CustomDepth), `ParameterCollectionOverrides`,
+`AttributesToPreserve`, `EmitterDependencies`, `InterpolatedSpawnMode`, Stateless `EmitterState`, and cook toggles.
+
 READ-ONLY PRESERVATION FORMS
 
     (inherits "/Path/To/ParentEmitter.ParentEmitter")

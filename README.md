@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.2.0-2ea44f?style=flat-square" alt="v1.2.0" /></a>
+  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.3.0-2ea44f?style=flat-square" alt="v1.3.0" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
-  <img src="https://img.shields.io/badge/Niagara_Editor-100%25_Coverage-f59e0b?style=flat-square" alt="100% Coverage" />
+  <img src="https://img.shields.io/badge/Niagara_Runtime_Authoring-100%25_Covered-f59e0b?style=flat-square" alt="100% Covered" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
 </p>
 
@@ -24,7 +24,7 @@
 
 > Binary `.uasset` files trap VFX inside point-and-click editors — invisible to Git, unreadable to AI.
 >
-> **NiagaraAsCode breaks Niagara out of the black box.** One plugin compiles live **Unreal Engine 5.3 – 5.9+** Niagara assets into clean, deterministic `.ndsl` text and writes changes straight back 1:1. Everything a VFX artist authors in the Niagara Editor is now writable as code, refactorable by AI at full speed, and reviewable line by line in Git.
+> **NiagaraAsCode breaks Niagara out of the black box.** One plugin compiles live **Unreal Engine 5.3 – 5.9+** Niagara assets into clean, deterministic `.ndsl` text and writes changes straight back 1:1. From 2D node graphs, module stacks, renderers, and GPU simulation stages to scalability budgets, parameter collections, and data channels — everything that defines how a Niagara effect simulates, renders, interacts, and scales is now writable as code, refactorable by AI at full speed, and reviewable line by line in Git.
 
 ## Why Not Just Use UE Python or Raw MCP Tools?
 
@@ -36,9 +36,9 @@ AI models are built to **read and edit code**, not poke dozens of imperative Unr
 | **Authoring & refactoring** | Dozens of brittle tool calls or fragile scripts to build one emitter | Write or surgically `Edit` an entire system, Scratch Pad, or event chain in **one pass** |
 | **Error safety** | A script failing halfway leaves corrupted half-built assets behind | Every write validates VM + GPU shaders; one bad HLSL line triggers **atomic rollback** |
 | **Git & code review** | Binary `.uasset` diffs are unreadable; throwaway Python scripts drift from reality | Saving `.uasset` auto-mirrors deterministic `.ndsl` files for **line-by-line PR review** |
-| **Feature ceiling** | Usually covers basic modules only; misses Scratch Pads, Stateless, inheritance, StaticSwitch | **100% coverage of human Niagara Editor authoring** — everything an artist can build, AI can write as text |
+| **Feature ceiling** | Usually covers basic modules only; misses Scratch Pads, Stateless, Scalability, Data Channels | **Full coverage of 7 Niagara runtime asset types, all 25 UE `UNiagaraNode` classes, and full reflected settings** |
 
-- **100% human capability parity** — Not a toy subset of basic spawn/update modules. Systems, standalone Emitters & Scripts, 2D Scratch Pad graphs, multi-line `CustomHlsl`, `StaticSwitch`, Event Handlers, GPU Simulation Stages, Stateless emitters, curves, inheritance, and in-place reordering — if a human can author it in Niagara, AI can author it directly in `.ndsl`.
+- **Complete runtime authoring, zero toy subsets** — 7 core & supporting Niagara asset types created from scratch, all 25 UE `UNiagaraNode` 2D graph classes, multi-line `CustomHlsl`, `StaticSwitch`, Event Handlers, GPU Simulation Stages, Stateless emitters, full `EditAnywhere` reflected System/Emitter/Renderer settings, EffectTypes, Parameter Collections & Instances, and Niagara Data Channels — all bidirectionally authored in `.ndsl`.
 - **One plugin across UE 5.3 – 5.9+, zero manual switches** — Auto-detects your engine at build time: runs on Epic's native `GraphDsl` + built-in MCP on **UE 5.9+**, and seamlessly switches to our standalone MIT DSL core + embedded Streamable HTTP `/mcp` server on **UE 5.3 – 5.8** (same `.ndsl` syntax, same `http://127.0.0.1:8000/mcp` endpoint).
 - **Artists keep the Editor. AI runs at code speed.** — `.uasset` stays the live source of truth; edits refresh open Niagara windows immediately with native `Ctrl+Z` Undo, and `;` comments persist in UE editor metadata with zero runtime cost.
 
@@ -109,22 +109,33 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 Explore all 9 live Feature Gym examples in [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/) — events, Stateless emitters, `StaticSwitch` modules, and parent-child emitter inheritance.
 
-## 100% Coverage of Human Niagara Authoring
+## Strict Coverage Boundaries: What Is Covered vs. Explicitly Out of Scope
 
-No watered-down subset. Every authoring capability a VFX artist uses in the Unreal Engine Niagara Editor maps **100%** to `.ndsl`:
+Audited directly against Unreal Engine 5.3 – 5.9 Niagara headers and all `NiagaraEditor` `UFactory` classes — no guesswork, no hidden caveats:
+
+### ✅ 100% Covered (Create, Read, Edit, Compile Validation & Git `.ndsl` Mirroring)
 
 | Layer | Full Coverage |
 |---|---|
-| **Assets** | Blank-to-complete `UNiagaraSystem`, standalone `UNiagaraEmitter`, and standalone `UNiagaraScript` (`Module` / `DynamicInput` / `Function`) |
-| **Inheritance & Versioning** | `(inherits ...)` emitter inheritance, parent input/switch/setting overrides, reset-to-default, non-exposed `:version "Major.Minor"` |
-| **Stacks & Ordering** | `SystemSpawn`, `SystemUpdate`, `EmitterSpawn`, `EmitterUpdate`, `ParticleSpawn`, `ParticleUpdate` — add, edit, toggle, remove, in-place reorder |
-| **Values & Expressions** | Scalars, vectors, HDR colors, enums, asset/material paths, cubic float & HDR `color-curve`s, `link`, nested `dynamic`, inline `hlsl`, Data Interfaces, Data Channels |
-| **2D Node Graphs** | **100% of all Unreal Engine `UNiagaraNode` classes** in Scratch Pads & standalone Scripts: `Input`, `MapGet`, `MapSet`, `MapFor`, `MapForContinue`, `MapForIndex`, multi-line `CustomHlsl`, `Op`, `FunctionCall` (`:di-func`), `If`, `StaticSwitch`, `Select`, `UsageSelector`, `SimTargetSelector`, `Convert`, `OutputTag`, `ReadDataSet`, `WriteDataSet`, `Output` |
-| **Stateless Emitters (UE 5.7+)** | `:mode "Stateless"` lightweight emitters, `spawn-info`, module stacks, all 12 `FNiagaraDistribution*` subclasses (zero Engine `Internal/` headers; gracefully gated on UE 5.3–5.6) |
-| **Advanced FX** | Cross-emitter **Event Handlers**, **GPU Simulation Stages**, `user-vars`, `SetParams`, all Renderer types (Sprite, Ribbon, Mesh, Light, Component, Decal, etc.) |
+| **7 Core & Supporting Niagara Assets** | `UNiagaraSystem`, standalone `UNiagaraEmitter`, standalone `UNiagaraScript` (`Module` / `DynamicInput` / `Function`), `UNiagaraEffectType`, `UNiagaraParameterCollection`, `UNiagaraParameterCollectionInstance`, and `UNiagaraDataChannelAsset` (UE 5.4+) |
+| **Full `EditAnywhere` Reflected Settings** | Automatic reflection across System, Standard Emitter, and Stateless Emitter `(settings ...)` — covering `EffectType`, `ScalabilityOverrides`, `Platforms`, render overrides (`bCastShadow`, `bReceivesDecals`, `bRenderCustomDepth`, `CustomDepthStencilValue`, `TranslucencySortPriority`), `ParameterCollectionOverrides`, `bRequireCurrentFrameData`, `bFixedBounds`, Warmup, Cook toggles, `InterpolatedSpawnMode` (5.5+) / `bInterpolatedSpawning` (5.3–5.4), `AttributesToPreserve`, `EmitterDependencies`, `Importance`, `SimStageExecutionLoopEditorData`, and Stateless `EmitterState` |
+| **Inheritance & Versioning** | `(inherits ...)` emitter inheritance, parent input/switch/setting overrides, emitter `:enabled` toggle, reset-to-default, non-exposed `:version "Major.Minor"` |
+| **Stacks & In-Place Ordering** | `SystemSpawn`, `SystemUpdate`, `EmitterSpawn`, `EmitterUpdate`, `ParticleSpawn`, `ParticleUpdate` — add, edit, toggle, remove, in-place reorder preserving node GUIDs & RI params |
+| **Values & Expressions** | Scalars, LWC `Double`/`Vector3d`, vectors, HDR colors, enums, asset/material paths, cubic float & HDR `color-curve`s, `link`, nested `dynamic`, inline `hlsl`, generic Data Interfaces `(di ...)`, Data Channels |
+| **100% of All 25 UE `UNiagaraNode` Classes** | All 3 abstract bases + 22 concrete 2D graph nodes in UE 5.3–5.9 with zero omissions: `Input`, `MapGet`, `MapSet`, `MapFor`, `MapForContinue`, `MapForIndex`, multi-line `CustomHlsl`, `Op`, `FunctionCall` (`:di-func`), `If`, `StaticSwitch`, `Select`, `UsageSelector`, `SimTargetSelector`, `Convert` (break/make wiring), `OutputTag`, `ReadDataSet`, `WriteDataSet`, `Output` (`(opaque ...)` exists solely as a forward-compatibility safety net for future engine or custom C++ nodes) |
+| **Advanced FX** | Cross-emitter & self **Event Handlers** (all 8 properties), **GPU Simulation Stages** (all 19 properties + in-place reorder), full-type `user-vars`, `SetParams`, all **Renderer** subclasses via full reflection (Sprite, Ribbon, Mesh, Light, Component, Decal, Volume, etc., including material bindings & `Platforms`) |
+| **Stateless Emitters (UE 5.7+)** | `:mode "Stateless"` lightweight emitters, `EmitterState`, `Platforms`, `ScalabilityOverrides`, `spawn-info`, module stacks, and all 12 `FNiagaraDistribution*` subclasses |
 | **Editor & Git** | Persistent non-compiled `;` comments, live editor refresh, `Ctrl+Z` Undo, optimistic `Revision` locks, atomic rollback, automatic `.ndsl` Git mirroring |
 
-<sub>Materials stay in UE's Material Editor and are referenced by asset path. Every concrete `UNiagaraNode` subclass in Unreal Engine 5.3–5.9 is bidirectionally supported with zero omitted node types; `(opaque ...)` exists solely as a forward-compatibility safety net for third-party C++ or future engine nodes.</sub>
+### ⛔ Explicitly Out of Scope
+
+| Category | Exact Items | Why & How to Work With Them |
+|---|---|---|
+| **Non-Niagara External Assets** | Materials / Material Instances, Textures, Static/Skeletal Meshes, Audio, Animations, standalone Curve assets | Authored in UE's native editors; `.ndsl` **references their asset paths** and binds material parameters, static switches, and DI inputs |
+| **Baked Binary Simulation Caches** | `UNiagaraSimCache`, `UVolumeCache` | Recorded binary particle/volume frame snapshots rather than authored code; still referenceable by path as object parameters in `.ndsl` |
+| **QA Linter, Autocomplete & Template List Assets** | `UNiagaraValidationRuleSet`, `UNiagaraParameterDefinitions`, `UNiagaraStatelessEmitterTemplate`, plus instanced `ValidationRules` / `PerformanceBaselineController` on `UNiagaraEffectType` | Studio QA linters, shared editor autocomplete dictionaries, or C++ Stateless module class lists — they do not define runtime VFX simulation or rendering |
+| **Editor-Only Preview / Hint Metadata** | `PreviewMoviePath`, `TemplateAssetDescription`, transient `bDumpDebug*` flags, and `ProvidedDependencies` / `RequiredDependencies` stack UI hint metadata on standalone scripts | Purely editor preview/warning hints with zero runtime or compilation effect |
+| **Engine-Version Feature Gates** | Stateless emitters (`UE 5.7+`); `UNiagaraDataChannelAsset` (`UE 5.4+`) | Engine modules do not exist in older UE versions; authoring them on unsupported versions returns a clean diagnostic error with zero crashes |
 
 ## Quick Start
 
@@ -138,25 +149,26 @@ No watered-down subset. Every authoring capability a VFX artist uses in the Unre
    - Connect your AI client to `http://127.0.0.1:8000/mcp` → toolset **`NiagaraDslToolset.NiagaraDslToolset`** (all MCP arguments use `camelCase`).
 3. **Drop in the bundled AI skill (optional)** — Copy [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) into your agent's skills directory so it knows the exact grammar, `Schema` lookup, and verification loop out of the box.
 
-## Toolset API
+## Toolset API (18 Functions)
 
 Exposed identically to **MCP**, **Python**, and **Blueprint** (full reference in [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)):
 
 | Group | Functions |
 |---|---|
-| **Create** | `CreateSystem`, `CreateEmitter`, `CreateScript` |
+| **Create (7 Asset Types)** | `CreateSystem`, `CreateEmitter`, `CreateScript`, `CreateEffectType`, `CreateParameterCollection`, `CreateParameterCollectionInstance`, `CreateDataChannel` (UE 5.4+) |
 | **Read & Edit** | `Read` (full or scoped), `Write`, `Edit` (`Revision`-locked), `Docs`, `Schema` |
 | **Verify & Diff** | `Compile` (`bWaitForGPUShaders`), `Diff` |
 | **Git Mirror** | `ExportToFile`, `ImportFromFile`, `SyncFolderToDisk`, `SetDiskSyncOptions` |
 
-## Battle-Tested Across 4 Real UE Versions (`v1.2.0`)
+## Battle-Tested Across 4 Real UE Versions (`v1.3.0`)
 
-Every core scenario below is verified automatically on real **UE 5.3, UE 5.7, UE 5.8, and UE 5.9** installations (`0` errors, clean standalone `RunUAT BuildPlugin` packaging on all 4 engines):
+Every core scenario below is verified automatically on real **UE 5.3, UE 5.7, UE 5.8, and UE 5.9** installations (**32 / 32 Automation Tests passing, `0` errors, clean standalone `RunUAT BuildPlugin` packaging on all 4 engines, `-StrictIncludes` on UE 5.7 / 5.8 / 5.9**):
 
 - **Full System Round-Trip & Safety Rollback** — Creates a complete system from scratch (User variables, nested Dynamic Inputs, inline HLSL, cubic float curves, HDR color curves, renderers), verifies **byte-for-byte identical Read → Write round-trip**, applies surgical edits, and confirms invalid nodes roll back cleanly without dirtying the asset.
 - **Complex Mechanics & In-Place Reordering** — Verifies full-type User variables (Material, StaticMesh, Curve, Data Channel), cross-emitter Event Handlers (`DeathEvent` triggering secondary bursts), multi-stage GPU Simulation Stages, and **in-place module reordering without breaking node GUIDs**.
 - **2D Scratch Pads & Broken-HLSL Rollback** — Authors a custom multi-line `CustomHlsl` 2D node graph from text and mounts it into an emitter; injects a syntax error into HLSL and confirms the compile gate rejects it and restores the exact original graph byte-for-byte.
-- **100% `UNiagaraNode` 2D Graph Coverage** — Authors, compiles, and byte-identically round-trips all remaining UE 2D node types (`Convert` break/make wiring, `Select`, `UsageSelector`, `SimTargetSelector`, `OutputTag`, `MapFor` / `MapForContinue` / `MapForIndex`, and `WriteDataSet` / `ReadDataSet` event payloads) with **zero `(opaque ...)` fallback nodes**.
+- **100% `UNiagaraNode` 2D Graph Coverage** — Authors, compiles, and byte-identically round-trips all 10 advanced UE 2D node types (`Convert` break/make wiring, `Select`, `UsageSelector`, `SimTargetSelector`, `OutputTag`, `MapFor` / `MapForContinue` / `MapForIndex`, and `WriteDataSet` / `ReadDataSet` event payloads) with **zero `(opaque ...)` fallback nodes**.
+- **Full Reflected Settings & 4 Supporting Asset Types (`v1.3.0`)** — Verifies `UNiagaraEffectType`, `UNiagaraParameterCollection`, `UNiagaraParameterCollectionInstance`, and `UNiagaraDataChannelAsset` (UE 5.4+) creation, persistent comments, byte-identical round-trips, and `.ndsl` disk Export/Import; verifies full `EditAnywhere` reflection for System render overrides / `ParameterCollectionOverrides` / `EffectType` / `SystemScalabilityOverrides`, Emitter `AttributesToPreserve` / `ScalabilityOverrides`, and Stateless `EmitterState` (UE 5.7+).
 - **Stateless Emitters (UE 5.7+)** — Verifies full Stateless emitters, spawn configs, and all 12 Distribution types on UE 5.7–5.9 (and graceful error handling with zero crashes on UE 5.3–5.6).
 - **Comments, `StaticSwitch`, Standalone Assets & Git Mirroring** — Verifies persistent `;` comments surviving round-trips, compile-time `StaticSwitch` branches, standalone Emitter inheritance & standalone Script creation, plus `.ndsl` disk export, import, and diff.
 - **116 Built-In UE Assets Stress Test** — Scanned all **116** stock UE 5.9 Niagara assets: **116 / 116** read with zero crashes, and **76 / 76** Systems & Emitters round-trip byte-identically on the first pass.

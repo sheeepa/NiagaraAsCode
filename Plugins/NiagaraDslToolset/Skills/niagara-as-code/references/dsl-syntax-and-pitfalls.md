@@ -7,7 +7,7 @@ Complete dialect reference verified across UE 5.3–5.9+ `NiagaraDslToolset`.
 ## 1. Dual-Track Keyword Rules (Critical)
 
 `NiagaraDsl` separates grammar keywords from Niagara data keys:
-- **Bare keywords** (`:script`, `:version`, `:di-func`, `:specifiers`, `:class`, `:enabled`, `:mode`, `:name`, `:type`, `:value`, `:default`, `:interp`, `:asset`, `:inherited`, `:title`, `:code`, `:dir`, `:in`, `:usage`, `:library-visibility`, `:category`, `:description`, `:keywords`, `:source-emitter`, `:source-event`, `:execution-mode`, `:spawn-number`, `:max-events`, `:values`, `:curve`, `:color-curve`, `:curves`, `:binding`, `:options`, `:selector`, `:enum`, `:constant`, `:expose-as-pin`, `:editor-only`, `:emit-message`, `:severity`, `:iterations`, `:continue`, `:dataset`, `:dataset-type`, `:event`, `:struct`, `:condition`) are **fixed DSL grammar keys**.
+- **Bare keywords** (`:script`, `:version`, `:di-func`, `:specifiers`, `:class`, `:enabled`, `:mode`, `:name`, `:type`, `:value`, `:default`, `:interp`, `:asset`, `:inherited`, `:title`, `:code`, `:dir`, `:in`, `:usage`, `:library-visibility`, `:category`, `:description`, `:keywords`, `:source-emitter`, `:source-event`, `:execution-mode`, `:spawn-number`, `:max-events`, `:random-spawn`, `:min-spawn-number`, `:update-initial-values`, `:values`, `:curve`, `:color-curve`, `:curves`, `:binding`, `:options`, `:selector`, `:enum`, `:constant`, `:expose-as-pin`, `:editor-only`, `:emit-message`, `:severity`, `:iterations`, `:continue`, `:dataset`, `:dataset-type`, `:event`, `:struct`, `:condition`, `:significance-handler`, `:namespace`, `:material-collection`, `:collection`) are **fixed DSL grammar keys**.
 - **Backticked keywords** (`:`Lifetime``, `:`Color``, `:`Material``, `:`ColorBinding``, `:`SimTarget``, `:`IterationSource``) are **Niagara module inputs, UProperties, or renderer attribute bindings**.
 - **Meta keywords (`:!`)**: Never invent custom `:!` keys. The **only** supported `:!` form is top-level deletion tombstones:
   - `(emitter `OldEmitter` :!delete)`
@@ -55,7 +55,9 @@ Complete dialect reference verified across UE 5.3–5.9+ `NiagaraDslToolset`.
   (stage `SystemSpawn` ...)
   (stage `SystemUpdate` ...))
 ```
-Supported `var` `:type` strings: `Float`, `Int32`, `Bool`, `Vector2D`, `Vector`, `Vector4`, `Quat`, `LinearColor`, `Position`, `Matrix4`, `Object`, `MaterialInterface`, `StaticMesh`, `SkeletalMesh`, `Texture`, `Texture2D`, `TextureRenderTarget`, `SimCache`, `DataChannelAsset`, any `UNiagaraDataInterface` class name (e.g. `NiagaraDataInterfaceCurve`, `NiagaraDataInterfaceGrid2DCollection`, `NiagaraDataInterfaceDataChannelRead`), or any full `/Script/...` Enum/Struct/Class path.
+Supported `var` `:type` strings: `Float`, `Double` (LWC NDC), `Int32`, `Bool`, `Vector2D`, `Vector2d`, `Vector`, `Vector3d`, `Vector4`, `Vector4d`, `Quat`, `Quat4d`, `LinearColor`, `Position`, `Matrix4`, `Object`, `MaterialInterface`, `StaticMesh`, `SkeletalMesh`, `Texture`, `Texture2D`, `TextureRenderTarget`, `SimCache`, `DataChannelAsset`, any `UNiagaraDataInterface` class name (e.g. `NiagaraDataInterfaceCurve`, `NiagaraDataInterfaceGrid2DCollection`, `NiagaraDataInterfaceDataChannelRead`), or any full `/Script/...` Enum/Struct/Class path.
+
+System, Standard Emitter, and Stateless Emitter `(settings ...)` use full `EditAnywhere` property reflection — covering all runtime panel settings (`EffectType`, `bOverrideScalabilitySettings`, `SystemScalabilityOverrides`, `ScalabilityOverrides`, `Platforms`, render overrides like `bOverrideCastShadow`/`bCastShadow`/`TranslucencySortPriority`/CustomDepth, `ParameterCollectionOverrides`, `AttributesToPreserve`, `EmitterDependencies`, `InterpolatedSpawnMode` / `bInterpolatedSpawning`, Stateless `EmitterState`, and cook toggles).
 
 ### Standard 6 Execution Stages & Module Reordering
 - System stages: `SystemSpawn`, `SystemUpdate`
@@ -201,7 +203,46 @@ Stateless emitters use `(emitter `Name` :mode "Stateless" ...)` with `(spawn-inf
 
 ---
 
-## 6. Top 11 Technical Pitfalls & Fixes
+## 6. EffectType, ParameterCollection, NPCI & DataChannel Assets
+
+```lisp
+; 1. UNiagaraEffectType (CreateEffectType)
+(effect-type `ET_CombatVFX`
+  :significance-handler "NiagaraSignificanceHandlerDistance"
+  :`UpdateFrequency` "High"
+  :`CullReaction` "DeactivateImmediate"
+  :`bAllowCullingForLocalPlayers` true
+  :`SystemScalabilitySettings` (struct :`Settings` [
+    (struct :`bCullByDistance` true :`MaxDistance` 4500.0 :`bCullMaxInstanceCount` true :`MaxInstances` 24)
+  ])
+  :`EmitterScalabilitySettings` (struct :`Settings` [
+    (struct :`bScaleSpawnCount` true :`SpawnCountScale` 0.5)
+  ]))
+
+; 2. UNiagaraParameterCollection (CreateParameterCollection)
+(param-collection `NPC_Weather`
+  :namespace `Weather`
+  (var `NPC.Weather.WindStrength` :type "Float" :default 12.5)
+  (var `NPC.Weather.WindDir` :type "Vector" :default [1.0 0.0 0.0]))
+
+; 3. UNiagaraParameterCollectionInstance (CreateParameterCollectionInstance)
+(param-collection-instance `NPCI_DesertWeather`
+  :collection "/Game/VFX/NPC_Weather.NPC_Weather"
+  (var `NPC.Weather.WindStrength` :type "Float" :default 45.0))
+
+; 4. UNiagaraDataChannelAsset (CreateDataChannel, UE 5.4+)
+(data-channel `NDC_Impacts`
+  :class "NiagaraDataChannel_Global"
+  :`bKeepPreviousFrameData` false
+  :`bEnforceTickGroupReadWriteOrder` true
+  (var `Position` :type "Position")
+  (var `Normal` :type "Vector3d")
+  (var `Impulse` :type "Double"))
+```
+
+---
+
+## 7. Top 11 Technical Pitfalls & Fixes
 
 1. **19 Reserved Emitter Names**: Never name an emitter any of: `System`, `Emitter`, `Particles`, `User`, `Engine`, `Module`, `Transient`, `StackContext`, `ParameterCollection`, `Output`, `Input`, `Initial`, `Previous`, `DataInstance`, `Attribute`, `ExecCount`, `Local`, `Static`, `Read`.
 2. **GPU Emitter Culling / Bounds Warning**: Pair `:`SimTarget` "GPUComputeSim"` with `:`CalculateBoundsMode` "Fixed"`.

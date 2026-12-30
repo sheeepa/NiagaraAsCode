@@ -25,7 +25,7 @@
 ### Project Settings & Runtime Configuration
 Under **Project Settings → Plugins → Niagara DSL** (or dynamically via `SetDiskSyncOptions`):
 - `MirrorRootDir`: `"NiagaraDsl"` (default) — maps `/Game/VFX/NS_Foo.NS_Foo` ↔ `<ProjectDir>/NiagaraDsl/VFX/NS_Foo.ndsl`.
-- `bAutoExportOnAssetSave`: `true` (default) — saving any Niagara System, Emitter, or Script in UE automatically updates its mirrored `.ndsl` file on disk.
+- `bAutoExportOnAssetSave`: `true` (default) — saving any supported Niagara asset (`System`, `Emitter`, `Script`, `EffectType`, `ParameterCollection`, `ParameterCollectionInstance`, or UE 5.4+ `DataChannelAsset`) in UE automatically updates its mirrored `.ndsl` file on disk.
 - `bAutoImportOnDiskChange`: `false` (default) — keeps `git pull`/`git checkout` from mutating unsaved assets in UE. Enable (`SetDiskSyncOptions(true, true)`) when editing `.ndsl` files externally and wanting debounced (250ms, SHA-1 loop-guarded) live import into UE.
 
 ### Core Disk Sync Operations
@@ -35,9 +35,9 @@ Under **Project Settings → Plugins → Niagara DSL** (or dynamically via `SetD
   `SyncFolderToDisk("/Game/VFX")`
 - **Import a `.ndsl` file into UE** (e.g., after `git pull` or authoring a `.ndsl` file on disk):
   `ImportFromFile("NiagaraDsl/VFX/NS_Foo.ndsl", "", true)`
-  When `bCreateIfMissing=true`, the plugin auto-detects the target asset class (`UNiagaraSystem`, `UNiagaraEmitter`, or `UNiagaraScript`) from the top-level container head and creates the `.uasset` if missing.
+  When `bCreateIfMissing=true`, the plugin auto-detects the target asset class (`UNiagaraSystem`, `UNiagaraEmitter`, `UNiagaraScript`, `UNiagaraEffectType`, `UNiagaraParameterCollection`, `UNiagaraParameterCollectionInstance`, or UE 5.4+ `UNiagaraDataChannelAsset`) from the top-level container head and creates the `.uasset` if missing.
 - **Diff two assets as canonical text**:
   `Diff("/Game/VFX/NS_Old.NS_Old", "/Game/VFX/NS_New.NS_New")`
 
 ### Persistent Non-Compiled `;` Comments
-Leading or trailing `;` comments placed on `(system ...)`, `(emitter ...)`, `(stage ...)`, `(module ...)`, `(set-params ...)`, `(event-handler ...)`, `(sim-stage ...)`, `(spawn-info ...)`, `(renderer ...)`, `(scratch-pad ...)`, `(script ...)`, and `(bind ...)` nodes are persisted in UE editor metadata (`NodeComment`/`StackNote`/`ScriptMetaData`). They never enter HLSL compilation and survive every `Read`/`Write`/`Edit`/Save cycle byte-identically.
+Leading or trailing `;` comments placed on `(system ...)`, `(emitter ...)`, `(stage ...)`, `(module ...)`, `(set-params ...)`, `(event-handler ...)`, `(sim-stage ...)`, `(spawn-info ...)`, `(renderer ...)`, `(scratch-pad ...)`, `(script ...)`, `(effect-type ...)`, `(param-collection ...)`, `(param-collection-instance ...)`, `(data-channel ...)`, and `(bind ...)` nodes are persisted in UE editor metadata (`NodeComment`/`StackNote`/`ScriptMetaData`/`PackageMetaData`). They never enter HLSL compilation and survive every `Read`/`Write`/`Edit`/Save cycle byte-identically.

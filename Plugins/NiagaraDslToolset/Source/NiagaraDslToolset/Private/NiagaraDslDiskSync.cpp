@@ -7,6 +7,7 @@
 #include "NiagaraDslDomain.h"
 #include "NiagaraDslNiagaraBridge.h"
 #include "NiagaraDslSettings.h"
+#include "NiagaraDslSupportAssets.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -20,7 +21,12 @@
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Modules/ModuleManager.h"
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+#include "NiagaraDataChannelAsset.h"
+#endif
+#include "NiagaraEffectType.h"
 #include "NiagaraEmitter.h"
+#include "NiagaraParameterCollection.h"
 #include "NiagaraScript.h"
 #include "NiagaraSystem.h"
 #include "UObject/ObjectSaveContext.h"
@@ -502,9 +508,61 @@ namespace UE::GraphDsl::NiagaraDsl
 					return false;
 				}
 			}
+			else if (FirstHead.Equals(TEXT("effect-type"), ESearchCase::IgnoreCase))
+			{
+				if (!SupportAssets::CreateEffectTypeAsset(AssetName, FolderPath, CreateErr))
+				{
+					OutError = CreateErr;
+					return false;
+				}
+			}
+			else if (FirstHead.Equals(TEXT("param-collection"), ESearchCase::IgnoreCase))
+			{
+				FString NamespaceStr;
+				if (const FDslForm* NsVal = ParsedForms[0].FindKeywordValue(TEXT(":namespace")))
+				{
+					NamespaceStr = NsVal->StringValue;
+				}
+				if (!SupportAssets::CreateParameterCollectionAsset(AssetName, FolderPath, NamespaceStr, CreateErr))
+				{
+					OutError = CreateErr;
+					return false;
+				}
+			}
+			else if (FirstHead.Equals(TEXT("param-collection-instance"), ESearchCase::IgnoreCase))
+			{
+				FString CollectionStr;
+				if (const FDslForm* ColVal = ParsedForms[0].FindKeywordValue(TEXT(":collection")))
+				{
+					CollectionStr = ColVal->StringValue;
+				}
+				if (!SupportAssets::CreateParameterCollectionInstanceAsset(AssetName, FolderPath, CollectionStr, CreateErr))
+				{
+					OutError = CreateErr;
+					return false;
+				}
+			}
+			else if (FirstHead.Equals(TEXT("data-channel"), ESearchCase::IgnoreCase))
+			{
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+				FString ClassStr;
+				if (const FDslForm* ClsVal = ParsedForms[0].FindKeywordValue(TEXT(":class")))
+				{
+					ClassStr = ClsVal->StringValue;
+				}
+				if (!SupportAssets::CreateDataChannelAsset(AssetName, FolderPath, ClassStr, CreateErr))
+				{
+					OutError = CreateErr;
+					return false;
+				}
+#else
+				OutError = TEXT("UNiagaraDataChannelAsset (.ndsl data-channel) requires Unreal Engine 5.4+.");
+				return false;
+#endif
+			}
 			else
 			{
-				OutError = FString::Printf(TEXT("Cannot auto-create asset from top-level form '(%s ...)'; expected system, emitter, or script."), *FirstHead);
+				OutError = FString::Printf(TEXT("Cannot auto-create asset from top-level form '(%s ...)'; expected system, emitter, script, effect-type, param-collection, param-collection-instance, or data-channel."), *FirstHead);
 				return false;
 			}
 		}
@@ -548,6 +606,12 @@ namespace UE::GraphDsl::NiagaraDsl
 		Filter.ClassPaths.Add(UNiagaraSystem::StaticClass()->GetClassPathName());
 		Filter.ClassPaths.Add(UNiagaraEmitter::StaticClass()->GetClassPathName());
 		Filter.ClassPaths.Add(UNiagaraScript::StaticClass()->GetClassPathName());
+		Filter.ClassPaths.Add(UNiagaraEffectType::StaticClass()->GetClassPathName());
+		Filter.ClassPaths.Add(UNiagaraParameterCollection::StaticClass()->GetClassPathName());
+		Filter.ClassPaths.Add(UNiagaraParameterCollectionInstance::StaticClass()->GetClassPathName());
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		Filter.ClassPaths.Add(UNiagaraDataChannelAsset::StaticClass()->GetClassPathName());
+#endif
 
 		TArray<FAssetData> Assets;
 		AssetRegistryMod.Get().GetAssets(Filter, Assets);
@@ -633,7 +697,15 @@ namespace UE::GraphDsl::NiagaraDsl
 			{
 				return true;
 			}
-			if (Obj->IsA<UNiagaraSystem>() || Obj->IsA<UNiagaraEmitter>())
+			if (Obj->IsA<UNiagaraSystem>()
+				|| Obj->IsA<UNiagaraEmitter>()
+				|| Obj->IsA<UNiagaraEffectType>()
+				|| Obj->IsA<UNiagaraParameterCollection>()
+				|| Obj->IsA<UNiagaraParameterCollectionInstance>()
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+				|| Obj->IsA<UNiagaraDataChannelAsset>()
+#endif
+				)
 			{
 				TopLevelAssets.Add(Obj);
 			}

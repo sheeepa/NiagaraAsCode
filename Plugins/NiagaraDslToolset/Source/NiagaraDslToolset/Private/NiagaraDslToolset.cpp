@@ -7,13 +7,19 @@
 #include "NiagaraDslErrorCodes.h"
 #include "NiagaraDslNiagaraBridge.h"
 #include "NiagaraDslScratchPad.h"
+#include "NiagaraDslSupportAssets.h"
 #include "GraphDsl/DslParser.h"
 #include "GraphDsl/DslTextEdits.h"
 #include "GraphDsl/GraphDslDocs.h"
 #include "GraphDsl/GraphDslLowerKit.h"
 #include "GraphDsl/GraphDslService.h"
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+#include "NiagaraDataChannelAsset.h"
+#endif
+#include "NiagaraEffectType.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterHandle.h"
+#include "NiagaraParameterCollection.h"
 #include "NiagaraScript.h"
 #include "NiagaraSystem.h"
 #include "ScopedTransaction.h"
@@ -166,6 +172,17 @@ namespace
 			Comments::WriteScriptComment(Script, Deltas[0].Comment);
 			bChanged = true;
 		}
+		else if (Cast<UNiagaraEffectType>(Asset)
+			|| Cast<UNiagaraParameterCollection>(Asset)
+			|| Cast<UNiagaraParameterCollectionInstance>(Asset)
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+			|| Cast<UNiagaraDataChannelAsset>(Asset)
+#endif
+			)
+		{
+			Comments::WriteObjectMetaComment(Asset, Deltas[0].Comment);
+			bChanged = true;
+		}
 		return bChanged;
 	}
 
@@ -300,6 +317,81 @@ FString UNiagaraDslToolset::CreateScript(const FString& AssetName, const FString
 	return NewScript->GetPathName();
 }
 
+FString UNiagaraDslToolset::CreateEffectType(const FString& AssetName, const FString& FolderPath)
+{
+	FString ErrorMsg;
+	UNiagaraEffectType* NewAsset = UE::GraphDsl::NiagaraDsl::SupportAssets::CreateEffectTypeAsset(AssetName, FolderPath, ErrorMsg);
+	if (!NewAsset)
+	{
+		const UE::GraphDsl::FGraphDslError Err = UE::GraphDsl::FGraphDslError::Make(
+			UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
+			UE::GraphDsl::EGraphDslErrorKind::Internal,
+			ErrorMsg);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
+		return FString();
+	}
+	return NewAsset->GetPathName();
+}
+
+FString UNiagaraDslToolset::CreateParameterCollection(const FString& AssetName, const FString& FolderPath, const FString& Namespace)
+{
+	FString ErrorMsg;
+	UNiagaraParameterCollection* NewAsset = UE::GraphDsl::NiagaraDsl::SupportAssets::CreateParameterCollectionAsset(AssetName, FolderPath, Namespace, ErrorMsg);
+	if (!NewAsset)
+	{
+		const UE::GraphDsl::FGraphDslError Err = UE::GraphDsl::FGraphDslError::Make(
+			UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
+			UE::GraphDsl::EGraphDslErrorKind::Internal,
+			ErrorMsg);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
+		return FString();
+	}
+	return NewAsset->GetPathName();
+}
+
+FString UNiagaraDslToolset::CreateParameterCollectionInstance(const FString& AssetName, const FString& FolderPath, const FString& CollectionPath)
+{
+	FString ErrorMsg;
+	UNiagaraParameterCollectionInstance* NewAsset = UE::GraphDsl::NiagaraDsl::SupportAssets::CreateParameterCollectionInstanceAsset(
+		AssetName, FolderPath, CollectionPath, ErrorMsg);
+	if (!NewAsset)
+	{
+		const UE::GraphDsl::FGraphDslError Err = UE::GraphDsl::FGraphDslError::Make(
+			UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
+			UE::GraphDsl::EGraphDslErrorKind::BadArgs,
+			ErrorMsg);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
+		return FString();
+	}
+	return NewAsset->GetPathName();
+}
+
+FString UNiagaraDslToolset::CreateDataChannel(const FString& AssetName, const FString& FolderPath, const FString& ChannelClass)
+{
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+	FString ErrorMsg;
+	UNiagaraDataChannelAsset* NewAsset = UE::GraphDsl::NiagaraDsl::SupportAssets::CreateDataChannelAsset(
+		AssetName, FolderPath, ChannelClass, ErrorMsg);
+	if (!NewAsset)
+	{
+		const UE::GraphDsl::FGraphDslError Err = UE::GraphDsl::FGraphDslError::Make(
+			UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
+			UE::GraphDsl::EGraphDslErrorKind::BadArgs,
+			ErrorMsg);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
+		return FString();
+	}
+	return NewAsset->GetPathName();
+#else
+	const UE::GraphDsl::FGraphDslError Err = UE::GraphDsl::FGraphDslError::Make(
+		UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
+		UE::GraphDsl::EGraphDslErrorKind::BadArgs,
+		TEXT("UNiagaraDataChannelAsset (CreateDataChannel) requires Unreal Engine 5.4+."));
+	UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
+	return FString();
+#endif
+}
+
 FGraphDslReadResult UNiagaraDslToolset::Read(const FString& AssetPath, const FString& Scope)
 {
 	using namespace UE::GraphDsl;
@@ -407,11 +499,23 @@ FNiagaraDslCompileResult UNiagaraDslToolset::Compile(const FString& AssetPath, b
 		UE::GraphDsl::NiagaraDsl::Bridge::CompileStandaloneScriptSynchronously(*Script, bForce, OutResult);
 		return OutResult;
 	}
+	if (Cast<UNiagaraEffectType>(Asset)
+		|| Cast<UNiagaraParameterCollection>(Asset)
+		|| Cast<UNiagaraParameterCollectionInstance>(Asset)
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+		|| Cast<UNiagaraDataChannelAsset>(Asset)
+#endif
+		)
+	{
+		OutResult.bSuccess = true;
+		OutResult.Status = TEXT("UpToDate");
+		return OutResult;
+	}
 
 	const UE::GraphDsl::FGraphDslError Err = UE::GraphDsl::FGraphDslError::Make(
 		UE::GraphDsl::NiagaraDsl::ErrorCodes::InvalidAsset,
 		UE::GraphDsl::EGraphDslErrorKind::BadArgs,
-		FString::Printf(TEXT("Could not load UNiagaraSystem, UNiagaraEmitter, or UNiagaraScript at '%s'."), *AssetPath));
+		FString::Printf(TEXT("Could not load a supported Niagara DSL asset (System/Emitter/Script/EffectType/ParameterCollection/ParameterCollectionInstance/DataChannelAsset) at '%s'."), *AssetPath));
 	UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
 	return OutResult;
 }

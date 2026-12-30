@@ -1,4 +1,8 @@
 #include "NiagaraDslRaise.h"
+#include "NiagaraDslCompat.h"
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
+#include "UObject/PropertyOptional.h"
+#endif
 
 #include "NiagaraDslComments.h"
 #include "NiagaraDslDocs.h"
@@ -28,45 +32,88 @@
 
 namespace UE::GraphDsl::NiagaraDsl
 {
+	// Full EditAnywhere reflection for UNiagaraSystem runtime settings (automatically covers all UE 5.3-5.9+ properties).
+	bool ShouldSerializeSystemSettingProperty(const FProperty* Prop)
+	{
+		if (!Prop || !Prop->HasAnyPropertyFlags(CPF_Edit))
+		{
+			return false;
+		}
+		if (Prop->HasAnyPropertyFlags(CPF_Transient | CPF_Deprecated | CPF_EditConst | CPF_DisableEditOnInstance | CPF_InstancedReference | CPF_ContainsInstancedReference))
+		{
+			return false;
+		}
+		const FName Name = Prop->GetFName();
+		if (Name == TEXT("TemplateAssetDescription")
+			|| Name == TEXT("PreviewMoviePath")
+			|| Name == TEXT("bDumpDebugSystemInfo")
+			|| Name == TEXT("bDumpDebugEmitterInfo")
+			|| Name == TEXT("LibraryVisibility")
+			|| Name == TEXT("TemplateSpecification")
+			|| Name == TEXT("Category"))
+		{
+			return false;
+		}
+		return true;
+	}
+
+	// Full EditAnywhere reflection for FVersionedNiagaraEmitterData runtime settings (covers InterpolatedSpawnMode/bInterpolatedSpawning,
+	// AttributesToPreserve, EmitterDependencies, Importance, SimStageExecutionLoopEditorData, Platforms, ScalabilityOverrides, etc.).
+	bool ShouldSerializeEmitterSettingProperty(const FProperty* Prop)
+	{
+		if (!Prop || !Prop->HasAnyPropertyFlags(CPF_Edit))
+		{
+			return false;
+		}
+		if (Prop->HasAnyPropertyFlags(CPF_Transient | CPF_Deprecated | CPF_EditConst | CPF_DisableEditOnInstance | CPF_InstancedReference | CPF_ContainsInstancedReference))
+		{
+			return false;
+		}
+		const FName Name = Prop->GetFName();
+		if (Name == TEXT("AddEmitterDefaultViewState")
+			|| Name == TEXT("bIsInheritable")
+			|| Name == TEXT("TemplateAssetDescription")
+			|| Name == TEXT("PreviewMoviePath")
+			|| Name == TEXT("TemplateSpecification")
+			|| Name == TEXT("Category")
+			|| Name == TEXT("LibraryVisibility"))
+		{
+			return false;
+		}
+		return true;
+	}
+
 	namespace
 	{
-		// Whitelisted high-signal system properties to keep DSL compact and deterministic.
-		const TArray<FName>& GetSystemSettingPropertyNames()
+		Props::EReadResult ReadSettingPropertyWithOptional(
+			const FProperty* Prop,
+			const void* ValuePtr,
+			const void* DefaultPtr,
+			FDslForm& OutForm,
+			FString& OutError,
+			const Props::FDslPropertyCodecHooks* Hooks)
 		{
-			static const TArray<FName> Names = {
-				FName(TEXT("bFixedBounds")),
-				FName(TEXT("FixedBounds")),
-				FName(TEXT("bFixedTickDelta")),
-				FName(TEXT("FixedTickDeltaTime")),
-				FName(TEXT("WarmupTime")),
-				FName(TEXT("WarmupTickCount")),
-				FName(TEXT("WarmupTickDelta")),
-				FName(TEXT("bDeterminism")),
-				FName(TEXT("RandomSeed")),
-				FName(TEXT("bSupportLargeWorldCoordinates")),
-				FName(TEXT("bAutoDeactivate")),
-			};
-			return Names;
-		}
-
-		// Whitelisted high-signal emitter data properties (FVersionedNiagaraEmitterData).
-		const TArray<FName>& GetEmitterSettingPropertyNames()
-		{
-			static const TArray<FName> Names = {
-				FName(TEXT("SimTarget")),
-				FName(TEXT("bLocalSpace")),
-				FName(TEXT("bDeterminism")),
-				FName(TEXT("RandomSeed")),
-				FName(TEXT("AllocationMode")),
-				FName(TEXT("PreAllocationCount")),
-				FName(TEXT("CalculateBoundsMode")),
-				FName(TEXT("FixedBounds")),
-				FName(TEXT("bRequiresPersistentIDs")),
-				FName(TEXT("bInterpolatedSpawning")),
-				FName(TEXT("bGpuAlwaysRunAllStages")),
-				FName(TEXT("MaxGPUParticlesSpawnPerFrame")),
-			};
-			return Names;
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
+			if (const FOptionalProperty* OptProp = CastField<FOptionalProperty>(Prop))
+			{
+				const bool bValSet = OptProp->IsSet(ValuePtr);
+				const bool bDefSet = DefaultPtr && OptProp->IsSet(DefaultPtr);
+				if (!bValSet)
+				{
+					if (!bDefSet)
+					{
+						return Props::EReadResult::AtDefault;
+					}
+					OutForm = FDslForm::MakeSymbol(TEXT("null"));
+					return Props::EReadResult::Value;
+				}
+				const FProperty* InnerProp = OptProp->GetValueProperty();
+				const void* InnerVal = OptProp->GetValuePointerForRead(ValuePtr);
+				const void* InnerDef = bDefSet ? OptProp->GetValuePointerForRead(DefaultPtr) : nullptr;
+				return Props::ReadPropertyValue(InnerProp, InnerVal, InnerDef, OutForm, OutError, Hooks);
+			}
+#endif
+			return Props::ReadPropertyValue(Prop, ValuePtr, DefaultPtr, OutForm, OutError, Hooks);
 		}
 
 		bool ShouldSerializeRendererProperty(const FProperty* Prop)
@@ -78,11 +125,11 @@ namespace UE::GraphDsl::NiagaraDsl
 			}
 			const FName Name = Prop->GetFName();
 			// Skip noisy internal/editor-only metadata fields that don't affect rendering.
-			if (Name == TEXT("bIsEnabled") || Name == TEXT("OuterEmitterVersion") || Name == TEXT("Platforms"))
+			if (Name == TEXT("bIsEnabled") || Name == TEXT("OuterEmitterVersion"))
 			{
 				return false;
 			}
-			// Always allow FNiagaraVariableAttributeBinding fields (they are EditAnywhere).
+			// Always allow FNiagaraVariableAttributeBinding & Platforms fields (they are EditAnywhere).
 			return Prop->HasAnyPropertyFlags(CPF_Edit);
 		}
 
@@ -352,23 +399,32 @@ namespace UE::GraphDsl::NiagaraDsl
 			SysItems.Add(FDslForm::MakeSymbol(TEXT("system")));
 			SysItems.Add(Values::GraphName(SystemContainerName));
 
-			// 1. System non-default settings.
+			// 1. System non-default settings (full EditAnywhere reflection).
 			{
 				const UNiagaraSystem* CDO = GetDefault<UNiagaraSystem>();
 				Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks();
 				TArray<FDslForm> SettingItems;
 				SettingItems.Add(FDslForm::MakeSymbol(TEXT("settings")));
 				FString Err;
-				for (const FName PropName : GetSystemSettingPropertyNames())
+				for (TFieldIterator<FProperty> It(UNiagaraSystem::StaticClass()); It; ++It)
 				{
-					if (const FProperty* Prop = UNiagaraSystem::StaticClass()->FindPropertyByName(PropName))
+					const FProperty* Prop = *It;
+					if (!ShouldSerializeSystemSettingProperty(Prop))
 					{
-						FDslForm PropForm;
-						if (Props::ReadProperty(&System, Prop, CDO, PropForm, Err, &Hooks) == Props::EReadResult::Value)
-						{
-							SettingItems.Add(Values::KeywordName(Prop->GetName()));
-							SettingItems.Add(MoveTemp(PropForm));
-						}
+						continue;
+					}
+					FDslForm PropForm;
+					const Props::EReadResult Res = ReadSettingPropertyWithOptional(
+						Prop,
+						Prop->ContainerPtrToValuePtr<void>(&System),
+						Prop->ContainerPtrToValuePtr<void>(CDO),
+						PropForm,
+						Err,
+						&Hooks);
+					if (Res == Props::EReadResult::Value)
+					{
+						SettingItems.Add(Values::KeywordName(Prop->GetName()));
+						SettingItems.Add(MoveTemp(PropForm));
 					}
 				}
 				if (SettingItems.Num() > 1)
@@ -517,7 +573,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				}
 			}
 
-			// 1. Emitter non-default settings.
+			// 1. Emitter non-default settings (full EditAnywhere reflection).
 			{
 				FVersionedNiagaraEmitterData DefaultData;
 				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
@@ -526,23 +582,25 @@ namespace UE::GraphDsl::NiagaraDsl
 				TArray<FDslForm> SettingItems;
 				SettingItems.Add(FDslForm::MakeSymbol(TEXT("settings")));
 				FString Err;
-				for (const FName PropName : GetEmitterSettingPropertyNames())
+				for (TFieldIterator<FProperty> It(DataStruct); It; ++It)
 				{
-					if (const FProperty* Prop = DataStruct->FindPropertyByName(PropName))
+					const FProperty* Prop = *It;
+					if (!ShouldSerializeEmitterSettingProperty(Prop))
 					{
-						FDslForm PropForm;
-						const Props::EReadResult Res = Props::ReadPropertyValue(
-							Prop,
-							Prop->ContainerPtrToValuePtr<void>(EmitterData),
-							Prop->ContainerPtrToValuePtr<void>(&DefaultData),
-							PropForm,
-							Err,
-							&Hooks);
-						if (Res == Props::EReadResult::Value)
-						{
-							SettingItems.Add(Values::KeywordName(Prop->GetName()));
-							SettingItems.Add(MoveTemp(PropForm));
-						}
+						continue;
+					}
+					FDslForm PropForm;
+					const Props::EReadResult Res = ReadSettingPropertyWithOptional(
+						Prop,
+						Prop->ContainerPtrToValuePtr<void>(EmitterData),
+						Prop->ContainerPtrToValuePtr<void>(&DefaultData),
+						PropForm,
+						Err,
+						&Hooks);
+					if (Res == Props::EReadResult::Value)
+					{
+						SettingItems.Add(Values::KeywordName(Prop->GetName()));
+						SettingItems.Add(MoveTemp(PropForm));
 					}
 				}
 				if (SettingItems.Num() > 1)

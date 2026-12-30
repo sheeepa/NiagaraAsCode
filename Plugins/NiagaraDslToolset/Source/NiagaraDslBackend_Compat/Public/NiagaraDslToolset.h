@@ -104,6 +104,61 @@ public:
 		const FString& Usage = TEXT("Module"));
 
 	/**
+	 * Creates a new standalone UNiagaraEffectType asset (scalability, culling, budget & significance rules)
+	 * and returns its canonical object path (e.g. "/Game/VFX/ET_Combat.ET_Combat").
+	 *
+	 * @param AssetName  Name of the new Niagara Effect Type asset.
+	 * @param FolderPath Content folder path (e.g. "/Game/VFX").
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString CreateEffectType(
+		const FString& AssetName,
+		const FString& FolderPath);
+
+	/**
+	 * Creates a new standalone UNiagaraParameterCollection (NPC) asset for global shared Niagara parameters
+	 * and returns its canonical object path (e.g. "/Game/VFX/NPC_Weather.NPC_Weather").
+	 *
+	 * @param AssetName  Name of the new Niagara Parameter Collection asset.
+	 * @param FolderPath Content folder path (e.g. "/Game/VFX").
+	 * @param Namespace  Optional parameter namespace (defaults to AssetName).
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString CreateParameterCollection(
+		const FString& AssetName,
+		const FString& FolderPath,
+		const FString& Namespace = TEXT(""));
+
+	/**
+	 * Creates a new standalone UNiagaraParameterCollectionInstance (NPCI) asset that overrides selected
+	 * parameters of a parent UNiagaraParameterCollection and can be mounted on UNiagaraSystem::ParameterCollectionOverrides.
+	 *
+	 * @param AssetName      Name of the new Parameter Collection Instance asset.
+	 * @param FolderPath     Content folder path (e.g. "/Game/VFX").
+	 * @param CollectionPath Optional parent UNiagaraParameterCollection path (e.g. "/Game/VFX/NPC_Weather.NPC_Weather").
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString CreateParameterCollectionInstance(
+		const FString& AssetName,
+		const FString& FolderPath,
+		const FString& CollectionPath = TEXT(""));
+
+	/**
+	 * Creates a new standalone UNiagaraDataChannelAsset (NDC, UE 5.4+) for gameplay <-> Niagara and
+	 * cross-system data communication, returning its canonical object path.
+	 *
+	 * @param AssetName    Name of the new Niagara Data Channel asset.
+	 * @param FolderPath   Content folder path (e.g. "/Game/VFX").
+	 * @param ChannelClass Concrete UNiagaraDataChannel subclass (e.g. "NiagaraDataChannel_Global",
+	 *                     "NiagaraDataChannel_Islands", or "NiagaraDataChannel_GameplayBurst").
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString CreateDataChannel(
+		const FString& AssetName,
+		const FString& FolderPath,
+		const FString& ChannelClass = TEXT("NiagaraDataChannel_Global"));
+
+	/**
 	 * Reads a Niagara System (or a single scope) as canonical S-expression DSL and returns
 	 * the Revision token required by Edit.
 	 *

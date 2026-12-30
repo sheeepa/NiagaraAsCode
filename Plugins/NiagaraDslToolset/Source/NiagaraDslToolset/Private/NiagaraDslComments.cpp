@@ -247,6 +247,69 @@ namespace UE::GraphDsl::NiagaraDsl::Comments
 #endif
 	}
 
+	FString ReadObjectMetaComment(const UObject* Object)
+	{
+#if WITH_EDITORONLY_DATA
+		if (Object)
+		{
+			if (UPackage* Pkg = Object->GetOutermost())
+			{
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 6)
+				return Pkg->GetMetaData().GetValue(Object, ScriptCommentMetaKey);
+#else
+				if (UMetaData* Meta = Pkg->GetMetaData())
+				{
+					return Meta->GetValue(Object, ScriptCommentMetaKey);
+				}
+#endif
+			}
+		}
+#endif
+		return FString();
+	}
+
+	void WriteObjectMetaComment(UObject* Object, const FString& Comment)
+	{
+#if WITH_EDITORONLY_DATA
+		if (!Object)
+		{
+			return;
+		}
+		if (UPackage* Pkg = Object->GetOutermost())
+		{
+			const FString Existing = ReadObjectMetaComment(Object);
+			if (Existing == Comment)
+			{
+				return;
+			}
+			Pkg->Modify();
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 6)
+			FMetaData& Meta = Pkg->GetMetaData();
+			if (Comment.IsEmpty())
+			{
+				Meta.RemoveValue(Object, ScriptCommentMetaKey);
+			}
+			else
+			{
+				Meta.SetValue(Object, ScriptCommentMetaKey, *Comment);
+			}
+#else
+			if (UMetaData* Meta = Pkg->GetMetaData())
+			{
+				if (Comment.IsEmpty())
+				{
+					Meta->RemoveValue(Object, ScriptCommentMetaKey);
+				}
+				else
+				{
+					Meta->SetValue(Object, ScriptCommentMetaKey, *Comment);
+				}
+			}
+#endif
+		}
+#endif
+	}
+
 	FString KeySystem()
 	{
 		return TEXT("NiagaraDsl:System");

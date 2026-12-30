@@ -11,12 +11,14 @@
   - **UE 5.3 – 5.8 (`NiagaraDslBackend_Compat`)**: Switches automatically to our standalone MIT S-expression DSL core + embedded UE `HTTPServer` Streamable HTTP `/mcp` server speaking the **exact same UE 5.9 MCP wire protocol** (`http://127.0.0.1:8000/mcp`).
 - **Artists & AI Coexist Without Overwriting Each Other**: `.uasset` stays the live Unreal Engine truth source. Edits applied via MCP/Python refresh open Niagara Editor windows immediately, support standard `Ctrl+Z` Undo, and automatically roll back on any parse, semantic, or compile regression. Saving an asset in UE automatically updates its deterministic `.ndsl` mirror on disk for Git PR review.
 - **Complete Niagara Feature Coverage**:
-  - `UNiagaraSystem`, standalone `UNiagaraEmitter` templates (with `(inherits ...)` inheritance), and standalone `UNiagaraScript` (`Module` / `DynamicInput` / `Function`).
-  - **Stateless / Lightweight Emitters (UE 5.7+)** (`:mode "Stateless"`, `spawn-info`, all 12 `FNiagaraDistribution*` types; safely gated on UE 5.3–5.6).
-  - **100% Complete 2D Graph Coverage** (all concrete `UNiagaraNode` classes in UE 5.3–5.9): `Input`, `MapGet`, `MapSet`, `MapFor`, `MapForContinue`, `MapForIndex`, multi-line `CustomHlsl`, `Op`, `FunctionCall` (including Data Interface member functions), `If`, `StaticSwitch`, `Select`, `UsageSelector`, `SimTargetSelector`, `Convert`, `OutputTag`, `ReadDataSet`, `WriteDataSet`, `Output`.
+  - **7 Core & Supporting Assets**: `UNiagaraSystem`, standalone `UNiagaraEmitter` templates (with `(inherits ...)` inheritance), standalone `UNiagaraScript` (`Module` / `DynamicInput` / `Function`), `UNiagaraEffectType`, `UNiagaraParameterCollection`, `UNiagaraParameterCollectionInstance`, and `UNiagaraDataChannelAsset` (UE 5.4+; safely gated on UE 5.3).
+  - **Full `EditAnywhere` Reflected Settings**: Automatic reflection on System, Standard Emitter, Stateless Emitter, and all Renderer subclasses — covering `EffectType`, `ScalabilityOverrides`, `Platforms`, render overrides (`bCastShadow`, `TranslucencySortPriority`, CustomDepth), `ParameterCollectionOverrides`, `AttributesToPreserve`, `EmitterDependencies`, `InterpolatedSpawnMode` / `bInterpolatedSpawning`, Stateless `EmitterState`, and cook toggles.
+  - **Stateless / Lightweight Emitters (UE 5.7+)** (`:mode "Stateless"`, `EmitterState`, `Platforms`, `spawn-info`, all 12 `FNiagaraDistribution*` types; safely gated on UE 5.3–5.6).
+  - **100% Complete 2D Graph Coverage** (all 25 UE `UNiagaraNode` classes in UE 5.3–5.9): `Input`, `MapGet`, `MapSet`, `MapFor`, `MapForContinue`, `MapForIndex`, multi-line `CustomHlsl`, `Op`, `FunctionCall` (including Data Interface member functions), `If`, `StaticSwitch`, `Select`, `UsageSelector`, `SimTargetSelector`, `Convert`, `OutputTag`, `ReadDataSet`, `WriteDataSet`, `Output`.
   - **Event Handlers**, **GPU Simulation Stages**, **in-place non-inherited module/stage reordering**, **full-type UserVars / SetParams / Niagara Data Channels**, and **script version preservation** (`:version "Major.Minor"`).
-  - **Persistent Non-Compiled `;` Comments**: Stored in UE editor metadata (`NodeComment` / `StackNote` / `ScriptMetaData`) — zero HLSL/VM impact, survives every `Read` / `Write` / `Edit` / Save cycle byte-identically.
+  - **Persistent Non-Compiled `;` Comments**: Stored in UE editor metadata (`NodeComment` / `StackNote` / `ScriptMetaData` / `PackageMetaData`) — zero HLSL/VM impact, survives every `Read` / `Write` / `Edit` / Save cycle byte-identically.
   - **Git-Ready `.ndsl` Disk Mirroring**: Auto-export on `.uasset` save (`<ProjectDir>/NiagaraDsl/.../*.ndsl`) plus optional debounced `IDirectoryWatcher` live reverse import.
+  - **Explicitly Out of Scope**: Non-Niagara assets (Materials, Textures, Meshes, Audio — referenced by path only), binary baked caches (`UNiagaraSimCache`, `UVolumeCache`), QA linter / autocomplete / C++ template list assets (`UNiagaraValidationRuleSet`, `UNiagaraParameterDefinitions`, `UNiagaraStatelessEmitterTemplate`), and editor-only preview/UI-hint metadata (`PreviewMoviePath`, `TemplateAssetDescription`, `ProvidedDependencies`/`RequiredDependencies`).
 
 ---
 
@@ -58,23 +60,27 @@ Copy `Plugins/NiagaraDslToolset/Skills/niagara-as-code/` into your agent's skill
 
 ---
 
-## Tool Surface (`UNiagaraDslToolset` — MCP, Python & Blueprint)
+## Tool Surface (`UNiagaraDslToolset` — 18 Functions: MCP, Python & Blueprint)
 
 | Tool | Description |
 |---|---|
 | `CreateSystem(AssetName, FolderPath)` | Creates a blank `UNiagaraSystem` (zero template required) |
 | `CreateEmitter(AssetName, FolderPath, ParentEmitterPath="")` | Creates a standalone `UNiagaraEmitter` (blank or inheriting from parent) |
 | `CreateScript(AssetName, FolderPath, Usage="Module")` | Creates a standalone `UNiagaraScript` (`Module`, `DynamicInput`, or `Function`) |
-| `Read(AssetPath, Scope="")` | Reads canonical `.ndsl` + `Revision` token (`""`, `"system"`, `"emitter/<Name>"`, `"scratch-pad/<Name>"`) |
+| `CreateEffectType(AssetName, FolderPath)` | Creates a standalone `UNiagaraEffectType` (scalability, culling, budget & significance) |
+| `CreateParameterCollection(AssetName, FolderPath, Namespace="")` | Creates a standalone `UNiagaraParameterCollection` (global shared parameters) |
+| `CreateParameterCollectionInstance(AssetName, FolderPath, CollectionPath="")` | Creates a standalone `UNiagaraParameterCollectionInstance` (per-system/biome overrides) |
+| `CreateDataChannel(AssetName, FolderPath, ChannelClass="NiagaraDataChannel_Global")` | Creates a standalone `UNiagaraDataChannelAsset` (UE 5.4+, Global / Islands / GameplayBurst) |
+| `Read(AssetPath, Scope="")` | Reads canonical `.ndsl` + `Revision` token across all 7 supported asset types |
 | `Write(AssetPath, Dsl, Scope="")` | Transactionally applies `.ndsl` with upsert semantics & automatic compile-error rollback |
 | `Edit(AssetPath, Edits[], Revision, Scope="")` | Ordered exact string replacements guarded by `Revision` concurrency lock |
 | `Compile(AssetPath, bWaitForGPUShaders=true, bForce=false)` | Synchronous compile & GPU compute shader wait with structured errors/warnings |
 | `Docs()` | Returns the complete live GraphDsl + NiagaraDsl dialect specification |
-| `Schema(AssetPath, NodeType)` | Inspects exact inputs, types, enums, StaticSwitches, and bindings for any Module/DynamicInput/Renderer/DI |
-| `Diff(OldAssetPath, NewAssetPath)` | Canonical unified line diff between any two Systems, Emitters, or Scripts |
+| `Schema(AssetPath, NodeType)` | Inspects exact inputs, types, enums, StaticSwitches, and bindings for any Module/DynamicInput/Renderer/DI/StatelessModule/System/EffectType/DataChannel |
+| `Diff(OldAssetPath, NewAssetPath)` | Canonical unified line diff between any two supported Niagara assets |
 | `ExportToFile(AssetPath, FilePath="")` | Exports asset to UTF-8 `.ndsl` (defaults to `<ProjectDir>/NiagaraDsl/...`) |
-| `ImportFromFile(FilePath, AssetPath="", bCreateIfMissing=true)` | Transactionally imports `.ndsl` from disk (auto-creates missing System/Emitter/Script) |
-| `SyncFolderToDisk(ContentFolder="/Game", DiskFolder="")` | Batch-exports all Niagara assets under a folder for Git review |
+| `ImportFromFile(FilePath, AssetPath="", bCreateIfMissing=true)` | Transactionally imports `.ndsl` from disk (auto-creates all 7 supported asset types) |
+| `SyncFolderToDisk(ContentFolder="/Game", DiskFolder="")` | Batch-exports all supported Niagara assets under a folder for Git review |
 | `SetDiskSyncOptions(AutoExportOnSave, AutoImportOnDiskChange, MirrorRootDir="")` | Configures auto-export on UE save and optional reverse live file watcher |
 
 ---
@@ -122,7 +128,7 @@ Configure under **Project Settings → Plugins → Niagara DSL** (`UNiagaraDslSe
 
 ## Verification
 
-- **4-Engine Automation Matrix (`UE 5.3` / `UE 5.7` / `UE 5.8` / `UE 5.9`)**: `Automation RunTests NiagaraDsl.` — **28/28** suites passing (`7/7` per engine: Vocabulary, Round-Trip & Rollback, Reorder/UserVars/Events/SimStages, ScratchPad & CustomHLSL, Stateless Lightweight Emitters, Persistent Comments / StaticSwitch / Standalone Assets / Git Disk Sync, and Complete 100% `UNiagaraNode` 2D Graph Coverage).
+- **4-Engine Automation Matrix (`UE 5.3` / `UE 5.7` / `UE 5.8` / `UE 5.9`)**: `Automation RunTests NiagaraDsl.` — **32/32** suites passing (`8/8` per engine: Vocabulary, Round-Trip & Rollback, Reorder/UserVars/Events/SimStages, ScratchPad & CustomHLSL, Stateless Lightweight Emitters, Persistent Comments / StaticSwitch / Standalone Assets / Git Disk Sync, Complete 100% `UNiagaraNode` 2D Graph Coverage, and Full Reflected Settings / Scalability / EffectType / ParameterCollection / NPCI / DataChannel).
 - **Live HTTP `/mcp` E2E**: Verified full `initialize` / `tools/list` / `CreateSystem` / `Write` / `Read` / `Edit` / broken-HLSL rollback / `Compile` / `ExportToFile` / `DELETE` flow on UE 5.3, UE 5.8 (embedded MCP), and UE 5.9 (native MCP).
 - **UE 5.9 Stock Corpus Stress Test**: Verified against 116 built-in UE 5.9 Niagara Systems, Emitters, and Scripts (`Read`: 116/116, `Copy Round-Trip`: 76/76 Systems & Emitters byte-idempotent on 1st pass).
 - **Standalone Packaging**: Verified clean via `RunUAT.bat BuildPlugin -TargetPlatforms=Win64` across all 4 engines (`-StrictIncludes` verified on UE 5.7, UE 5.8, and UE 5.9).
