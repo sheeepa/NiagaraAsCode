@@ -1,0 +1,25 @@
+; UE 5.9 Stateless 轻量无状态发射器演示：极低开销 + 卷曲噪波扰动 + 尺寸与颜色渐变
+(system `$system`)
+
+(emitter `FastMotes` :mode "Stateless"
+  (settings :`bDeterministic` true :`RandomSeed` 77)
+  (spawn-info `Spawn_0` :`Type` Rate :`Rate` (dist :mode "UniformConstant" :values [120.0]))
+  (module `NiagaraStatelessModule_InitializeParticle` :`LifetimeDistribution` (dist :mode "UniformRange" :values [1.1 2.1]) :`ColorDistribution` (dist :mode "NonUniformConstant" :values [0.4 3.8 1.9 1.0]) :`SpriteSizeDistribution` (dist :mode "UniformRange" :values [8.0 16.0]))
+  (module `NiagaraStatelessModule_AddVelocity` :`VelocityType` InCone :`ConeVelocityDistribution` (dist :mode "UniformRange" :values [180.0 340.0]) :`ConeAngle` 36.0)
+  (module `NiagaraStatelessModule_CurlNoiseForce` :`NoiseStrength` 65.0 :`NoiseFrequency` 18.0)
+  (module `NiagaraStatelessModule_GravityForce` :`GravityDistribution` (dist :mode "NonUniformConstant" :values [0.0 0.0 -180.0]))
+  (module `NiagaraStatelessModule_SolveVelocitiesAndForces`)
+  (module `NiagaraStatelessModule_ScaleColor` :`ScaleDistribution`
+    (dist :mode "ColorGradient" :color-curve
+      (color-curve
+        (0.0 [1.0 1.0 1.0 1.0])
+        (0.6 [0.6 1.0 0.8 0.9])
+        (1.0 [1.0 0.85 0.2 0.0]))))
+  (module `NiagaraStatelessModule_ScaleSpriteSize` :`ScaleDistribution`
+    (dist :mode "UniformCurve" :curve
+      (curve :interp "Cubic"
+        (0.0 0.25)
+        (0.3 1.25)
+        (1.0 0.0))))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))
+

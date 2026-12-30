@@ -1,0 +1,29 @@
+(system `$system`
+  (settings :`WarmupTime` 0.5))
+
+(emitter `GpuRibbons`
+  (settings :`SimTarget` GPUComputeSim :`CalculateBoundsMode` Fixed)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :`SpawnRate` 180.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 1.2 :`Maximum` 2.2) :`Sprite Size Mode` "Uniform")
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :`Velocity Strength` 180.0 :`Cone Angle` 40.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState")
+    (module `GravityForce` :script "/Niagara/Modules/Update/Forces/GravityForce.GravityForce" :`Gravity` [0.0 0.0 -140.0])
+    (module `Drag` :script "/Niagara/Modules/Update/Forces/Drag.Drag" :`Use Linear Drag` true :`Drag` (hlsl "0.4 + 1.2 * Particles.NormalizedAge"))
+    (module `ScaleSpriteSize` :script "/Niagara/Modules/Update/Size/ScaleSpriteSize.ScaleSpriteSize" :`Uniform Curve Sprite Scale`
+      (curve :interp "Cubic"
+        (0.0 0.2)
+        (0.35 1.3)
+        (1.0 0.0)))
+    (module `Color` :script "/Niagara/Modules/Update/Color/Color.Color" :`Color`
+      (dynamic `ColorFromCurve` :script "/Niagara/DynamicInputs/ValueFromCurve/ColorFromCurve.ColorFromCurve" :`ColorCurve`
+        (color-curve
+          (0.0 [0.2 3.8 3.2 1.0])
+          (0.5 [1.8 0.5 3.8 0.95])
+          (1.0 [3.5 0.2 1.6 0.0]))))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity"))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))
+

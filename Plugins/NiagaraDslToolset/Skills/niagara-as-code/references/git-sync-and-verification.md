@@ -1,0 +1,43 @@
+# Compile Verification & Git `.ndsl` Disk Sync Workflow
+
+---
+
+## 1. Compilation & Technical Verification Checklist
+
+1. **Transactional Rollback on `Write` / `Edit`**:
+   - Both `Write` and `Edit` validate VM & Niagara-HLSL translation inside a transaction.
+   - If any parse, semantic, or compile error is introduced, the asset is automatically rolled back to its prior state. Fix the reported error and retry.
+2. **Explicit GPU Shader Compilation**:
+   - Call `Compile(AssetPath, bWaitForGPUShaders=true, bForce=false)` after modifying GPU emitters, Simulation Stages, Scratch Pads, or HLSL expressions.
+   - Confirm `bSuccess == true` and `Errors` is empty before considering an asset ready or taking screenshots.
+3. **Byte-Idempotence & Warning Check**:
+   - Inspect `Warnings` returned by `Write` / `Edit` (e.g., upsert warnings about omitted emitters or unresolved overrides).
+   - If verifying a complex edit, calling `Read(AssetPath, Scope)` confirms the exact canonical state stored in the UE asset.
+4. **Live Open-Editor & Undo Compatibility**:
+   - Changes committed via `Write`/`Edit` refresh open UE Niagara Editor windows immediately and record standard UE Undo transactions (`Ctrl+Z` works in the editor).
+
+---
+
+## 2. Git-Ready `.ndsl` Disk Mirroring
+
+`NiagaraDslToolset` keeps `.uasset` as the live UE truth source while maintaining deterministic UTF-8 `.ndsl` mirrors on disk for Git diff and Pull Request code review.
+
+### Project Settings & Runtime Configuration
+Under **Project Settings → Plugins → Niagara DSL** (or dynamically via `SetDiskSyncOptions`):
+- `MirrorRootDir`: `"NiagaraDsl"` (default) — maps `/Game/VFX/NS_Foo.NS_Foo` ↔ `<ProjectDir>/NiagaraDsl/VFX/NS_Foo.ndsl`.
+- `bAutoExportOnAssetSave`: `true` (default) — saving any Niagara System, Emitter, or Script in UE automatically updates its mirrored `.ndsl` file on disk.
+- `bAutoImportOnDiskChange`: `false` (default) — keeps `git pull`/`git checkout` from mutating unsaved assets in UE. Enable (`SetDiskSyncOptions(true, true)`) when editing `.ndsl` files externally and wanting debounced (250ms, SHA-1 loop-guarded) live import into UE.
+
+### Core Disk Sync Operations
+- **Export one asset**:
+  `ExportToFile("/Game/VFX/NS_Foo.NS_Foo")` (omit `FilePath` to write to the deterministic mirror path).
+- **Batch-export a folder for Git**:
+  `SyncFolderToDisk("/Game/VFX")`
+- **Import a `.ndsl` file into UE** (e.g., after `git pull` or authoring a `.ndsl` file on disk):
+  `ImportFromFile("NiagaraDsl/VFX/NS_Foo.ndsl", "", true)`
+  When `bCreateIfMissing=true`, the plugin auto-detects the target asset class (`UNiagaraSystem`, `UNiagaraEmitter`, or `UNiagaraScript`) from the top-level container head and creates the `.uasset` if missing.
+- **Diff two assets as canonical text**:
+  `Diff("/Game/VFX/NS_Old.NS_Old", "/Game/VFX/NS_New.NS_New")`
+
+### Persistent Non-Compiled `;` Comments
+Leading or trailing `;` comments placed on `(system ...)`, `(emitter ...)`, `(stage ...)`, `(module ...)`, `(set-params ...)`, `(event-handler ...)`, `(sim-stage ...)`, `(spawn-info ...)`, `(renderer ...)`, `(scratch-pad ...)`, `(script ...)`, and `(bind ...)` nodes are persisted in UE editor metadata (`NodeComment`/`StackNote`/`ScriptMetaData`). They never enter HLSL compilation and survive every `Read`/`Write`/`Edit`/Save cycle byte-identically.

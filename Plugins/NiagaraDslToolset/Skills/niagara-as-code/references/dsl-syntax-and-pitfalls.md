@@ -1,0 +1,191 @@
+# Niagara DSL (`.ndsl`) Syntax Reference & Technical Pitfalls
+
+Complete dialect reference verified against UE 5.9 `NiagaraDslToolset`.
+
+---
+
+## 1. Dual-Track Keyword Rules (Critical)
+
+`NiagaraDsl` separates grammar keywords from Niagara data keys:
+- **Bare keywords** (`:script`, `:version`, `:di-func`, `:specifiers`, `:class`, `:enabled`, `:mode`, `:name`, `:type`, `:value`, `:default`, `:interp`, `:asset`, `:inherited`, `:title`, `:code`, `:dir`, `:in`, `:usage`, `:library-visibility`, `:category`, `:description`, `:keywords`, `:source-emitter`, `:source-event`, `:execution-mode`, `:spawn-number`, `:max-events`, `:values`, `:curve`, `:color-curve`, `:curves`, `:binding`) are **fixed DSL grammar keys**.
+- **Backticked keywords** (`:`Lifetime``, `:`Color``, `:`Material``, `:`ColorBinding``, `:`SimTarget``, `:`IterationSource``) are **Niagara module inputs, UProperties, or renderer attribute bindings**.
+- **Meta keywords (`:!`)**: Never invent custom `:!` keys. The **only** supported `:!` form is top-level deletion tombstones:
+  - `(emitter `OldEmitter` :!delete)`
+  - `(scratch-pad `OldScript` :!delete)`
+- **Scope strings**:
+  - `""` — whole asset (`$system` + all `scratch-pad`s + all `emitter`s; or whole standalone emitter/script)
+  - `"system"` — `(system `$system` ...)` only
+  - `"emitter/<Name>"` — single emitter (backtick-quote segment if it contains spaces or `/`)
+  - `"scratch-pad/<Name>"` — single embedded scratch-pad script
+
+---
+
+## 2. All 12 Input Value Forms
+
+| Kind | Exact `.ndsl` Syntax | Notes |
+|---|---|---|
+| **Scalar** | `42`, `3.14`, `true`, `false` | Int, Float, Bool |
+| **Vector / Color / Quat** | `[x y]`, `[x y z]`, `[r g b a]` | Vector2f, Vector3f/Position, Vector4f/Quat/LinearColor |
+| **Enum** | `"VelocityAligned"` or bare symbol emitted by `Read` | Matches DisplayName or C++ entry name |
+| **Parameter Link** | `(link `User.Speed`)` / `(link `Particles.NormalizedAge`)` | Links to any Parameter Map variable |
+| **Dynamic Input** | `(dynamic `UniformRangedFloat` :script "/Niagara/..." :`Minimum` 0.8 :`Maximum` 2.0)` | Arbitrarily recursive; `:script` optional if short name is unique |
+| **Inline HLSL (rvalue)** | `(hlsl "lerp(0.15, 1.8, Particles.NormalizedAge)")` | Single-expression HLSL; for multi-line HLSL use `scratch-pad` or `script` |
+| **UObject Asset** | `(object "/Game/Materials/M_Example.M_Example")` | Texture, MaterialInterface, StaticMesh, SkeletalMesh, DataChannelAsset |
+| **Float Curve DI** | `(curve :interp "Cubic" (0.0 0.2) (0.3 1.2) (1.0 0.0))` | Key tuple: `(time value [interp arrive leave])`; optional `:asset "/Path.Curve"` |
+| **Color Curve DI** | `(color-curve :interp "Linear" (0.0 [1.0 0.9 0.3 1.0]) (1.0 [1.0 0.1 0.0 0.0]))` | Key tuple: `(time [r g b a])` |
+| **Generic Data Interface** | `(di :`PropName` value ...)` | Copies existing DI before writing so omitted fields are preserved |
+| **Stateless Distribution** | `(dist :mode "UniformRange" :values [0.8 1.6])` | See Section 5 for all 10 distribution modes |
+| **Read-Only Preservation** | `(inherits "/Path/NE_Base.NE_Base")` / `(opaque "Kind" ...)` | Never edit `(opaque ...)` forms; preserve unchanged |
+
+---
+
+## 3. System, UserVars, Stages, Events & SimStages
+
+### Top-Level `(system `$system` ...)`
+```lisp
+; Non-compiled persistent comment
+(system `$system`
+  (settings :`WarmupTime` 1.0 :`bFixedBounds` true)
+  (user-vars
+    (var `User.Speed` :type "Float" :default 220.0)
+    (var `User.CoreColor` :type "LinearColor" :default [1.0 0.5 0.1 1.0])
+    (var `User.Mat` :type "MaterialInterface" :default (object "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+    (var `User.Mesh` :type "StaticMesh" :default (object "/Engine/BasicShapes/Sphere.Sphere"))
+    (var `User.ScaleCurve` :type "NiagaraDataInterfaceCurve" :default (curve :interp "Cubic" (0.0 0.2) (1.0 1.4))))
+  (stage `SystemSpawn` ...)
+  (stage `SystemUpdate` ...))
+```
+Supported `var` `:type` strings: `Float`, `Int32`, `Bool`, `Vector2D`, `Vector`, `Vector4`, `Quat`, `LinearColor`, `Position`, `Matrix4`, `Object`, `MaterialInterface`, `StaticMesh`, `SkeletalMesh`, `Texture`, `Texture2D`, `TextureRenderTarget`, `SimCache`, `DataChannelAsset`, any `UNiagaraDataInterface` class name (e.g. `NiagaraDataInterfaceCurve`, `NiagaraDataInterfaceGrid2DCollection`, `NiagaraDataInterfaceDataChannelRead`), or any full `/Script/...` Enum/Struct/Class path.
+
+### Standard 6 Execution Stages & Module Reordering
+- System stages: `SystemSpawn`, `SystemUpdate`
+- Emitter stages: `EmitterSpawn`, `EmitterUpdate`, `ParticleSpawn`, `ParticleUpdate`
+- Modules execute **strictly top-to-bottom**. Reordering non-inherited `(module ...)` or `(set-params ...)` entries in `.ndsl` moves them **in-place** while preserving node GUIDs and rapid-iteration parameters.
+- Dynamic parameter assignment (`UNiagaraNodeAssignment`):
+  ```lisp
+  (set-params
+    (set `Particles.CustomHeat` :type "Float" :value 1.0)
+    (set `Particles.Color` :type "LinearColor" :value [1.0 0.5 0.1 1.0]))
+  ```
+
+### Event Handlers
+```lisp
+(event-handler `EventHandler_0`
+  :source-emitter `Rocket`
+  :source-event `DeathEvent`
+  :execution-mode "SpawnedParticles"
+  :spawn-number 28
+  :max-events 64
+  (module `ReceiveDeathEvent` :script "/Niagara/Modules/Events/ReceiveDeathEvent.ReceiveDeathEvent")
+  (module `AddVelocityInCone` :`Velocity Strength` 220.0 :`Cone Angle` 180.0))
+```
+- Valid `:execution-mode`: `"EveryParticle"`, `"SpawnedParticles"`, `"SingleParticle"`.
+- Cross-emitter forward references work regardless of emitter order in `.ndsl`; self-references are also supported.
+- Source emitter generating `DeathEvent` / `LocationEvent` **must** set `(settings :`bRequiresPersistentIDs` true)`.
+
+### GPU Simulation Stages
+```lisp
+(sim-stage `StageAlpha`
+  :`IterationSource` "Particles"
+  :`NumIterations` 2
+  (module `Drag` :`Drag` 0.5))
+(sim-stage `StageBeta`
+  :`IterationSource` "DirectSet"
+  :`DirectDispatchType` "OneD"
+  :`ElementCountX` 32
+  (set-params
+    (set `Transient.ScratchVal` :type "Float" :value 1.0)))
+```
+- Reordering `(sim-stage ...)` blocks in `.ndsl` reorders them in-place.
+- Requires `(settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")`.
+
+---
+
+## 4. Scratch Pad & Standalone Scripts (2D Graphs, Multi-Line HLSL, StaticSwitch)
+
+Supported 2D graph node types inside `(scratch-pad `Name` ...)` and standalone `(script `Name` ...)`:
+`Input`, `MapGet`, `MapSet`, `CustomHlsl`, `Op`, `FunctionCall`, `If`, `StaticSwitch`, `Output`.
+
+### Standalone Script Header Attributes
+```lisp
+(script `NM_MyCustomForce`
+  :usage "Module"                  ; "Module" | "DynamicInput" | "Function"
+  :library-visibility "Library"    ; "Unexposed" | "Library" | "Hidden"
+  :category "ProjectVFX"
+  :description "Module description shown in UE library."
+  :keywords "vortex spiral"
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  ...)
+```
+
+### Multi-Line `CustomHlsl` Node
+```lisp
+(bind `hlsl_1` (`CustomHlsl` :title "ComputeSwirl" :code "float3 r = float3(Pos.x, Pos.y, 0.0);
+float d = max(length(r), 1.0);
+OutVel = Vel + (float3(-r.y, r.x, 0.0) / d) * Strength * Dt;"
+  (pin `Pos` :dir "in" :type "Position" :value `get_1.Particles.Position`)
+  (pin `Vel` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`)
+  (pin `Dt` :dir "in" :type "Float" :value `get_1.Engine.DeltaTime`)
+  (pin `Strength` :dir "in" :type "Float" :value `get_1.Module.SwirlStrength`)
+  (pin `OutVel` :dir "out" :type "Vector")))
+```
+- Wire output `PinName` of bound node `id` as `` `id.PinName` `` (or bare `` `id` `` for single-output nodes like `MapSet`).
+
+### `StaticSwitch` Node (Compile-Time Branch)
+```lisp
+; Bool StaticSwitch (also supports :type "Int32", Enum full path, or :selector `node.pin` for bExposeAsPin)
+(bind `sw_1` (`StaticSwitch` :name `UseOrbitMode` :type "Bool" :default true
+  (pin `ChosenVel` :type "Vector"
+    :`true` `hlsl_1.OutVel`
+    :`false` `hlsl_2.OutVel`)))
+```
+- Mount and toggle like any module input:
+  `(module `NM_MyModule` :script "/Game/VFX/NM_MyModule.NM_MyModule" :`UseOrbitMode` false)`
+
+### Data Interface Member `FunctionCall` & Script Versioning
+- **Data Interface member calls** inside `(scratch-pad ...)` / `(script ...)` (e.g. `DataChannelRead::Read`, `Grid2D::Sample`):
+  ```lisp
+  (bind `fn_1` (`FunctionCall` :di-func "Read"
+    (pin `DataChannel interface` :dir "in" :type "/Script/Niagara.NiagaraDataInterfaceDataChannelRead" :value `get_1.Module.Data Channel`)
+    (pin `Index` :dir "in" :type "Int32" :value `get_1.Module.Read Index`)
+    (pin `Success` :dir "out" :type "Bool")
+    (pin `Position` :dir "out" :type "Position")))
+  ```
+- **Non-exposed script versions** on `(module ...)`, `(dynamic ...)`, or script `(FunctionCall ...)`:
+  When a versioned module/dynamic-input uses a version other than UE's default exposed version, `Read` emits `:version "Major.Minor"` (e.g. `:version "2.0"`). Preserve `:version` when copying or rebuilding legacy/versioned modules.
+- **Standalone `UNiagaraEmitter` embedded Scratch Pads**:
+  Standalone emitter `.ndsl` documents may include one or more top-level `(scratch-pad ...)` entries ahead of `(emitter ...)`.
+
+---
+
+## 5. UE 5.9 Stateless / Lightweight Emitters
+
+Stateless emitters use `(emitter `Name` :mode "Stateless" ...)` with `(spawn-info ...)` and `NiagaraStatelessModule_*` classes instead of `(stage ...)`:
+- **All 10 `(dist ...)` modes**:
+  - `(dist :mode "UniformConstant" :values [80.0])`
+  - `(dist :mode "NonUniformConstant" :values [0.0 0.0 -180.0])`
+  - `(dist :mode "UniformRange" :values [0.8 1.6])`
+  - `(dist :mode "NonUniformRange" :values [minX minY minZ maxX maxY maxZ])`
+  - `(dist :mode "UniformCurve" :curve (curve :interp "Cubic" (0.0 0.2) (0.3 1.2) (1.0 0.0)))`
+  - `(dist :mode "ColorGradient" :color-curve (color-curve (0.0 [1 1 1 1]) (1.0 [1 0.5 0 0])))`
+  - `(dist :mode "NonUniformCurve" :curves [(curve ...) (curve ...) (curve ...)])`
+  - `(dist :mode "Binding" :binding `User.Rate`)`
+  - `(dist :mode "Array" :values [1.0 2.0 3.0])`
+- **Common Stateless Module Classes** (call `Schema(AssetPath, "NiagaraStatelessModule_...")` to inspect exact properties):
+  `NiagaraStatelessModule_InitializeParticle`, `NiagaraStatelessModule_AddVelocity`, `NiagaraStatelessModule_ShapeLocation`, `NiagaraStatelessModule_CurlNoiseForce`, `NiagaraStatelessModule_GravityForce`, `NiagaraStatelessModule_Drag`, `NiagaraStatelessModule_SolveVelocitiesAndForces`, `NiagaraStatelessModule_ScaleColor`, `NiagaraStatelessModule_ScaleSpriteSize`, `NiagaraStatelessModule_ScaleMeshSize`, `NiagaraStatelessModule_RotateAroundPoint`, `NiagaraStatelessModule_CameraOffset`.
+
+---
+
+## 6. Top 11 Technical Pitfalls & Fixes
+
+1. **19 Reserved Emitter Names**: Never name an emitter any of: `System`, `Emitter`, `Particles`, `User`, `Engine`, `Module`, `Transient`, `StackContext`, `ParameterCollection`, `Output`, `Input`, `Initial`, `Previous`, `DataInstance`, `Attribute`, `ExecCount`, `Local`, `Static`, `Read`.
+2. **GPU Emitter Culling / Bounds Warning**: Pair `:`SimTarget` "GPUComputeSim"` with `:`CalculateBoundsMode` "Fixed"`.
+3. **Force Integration Order**: In standard `ParticleUpdate`, `SolveForcesAndVelocity` MUST be placed **after** all force/drag/velocity modules. In Stateless emitters, place `NiagaraStatelessModule_SolveVelocitiesAndForces` after force modules.
+4. **Lifecycle Modules Required**: Standard emitters require `(module `EmitterState` :`Life Cycle Mode` "Self")` in `EmitterUpdate` and `(module `ParticleState`)` at the top of `ParticleUpdate`.
+5. **Event Source Prerequisite**: Any emitter emitting `DeathEvent` or `LocationEvent` MUST have `(settings :`bRequiresPersistentIDs` true)`.
+6. **Mode-Gated Inputs (StaticSwitch Dependencies)**: On modules like `InitializeParticle`, inputs gated by a mode switch (e.g. `:`Uniform Sprite Size`` requires `:`Sprite Size Mode` "Uniform"`) must be accompanied by the enabling mode. `NiagaraDsl` converges multi-pass StaticSwitches automatically when both are written in the same module.
+7. **Short Module Name Ambiguity**: If `:script` is omitted and multiple assets share a short name (e.g. `Color`), pass the full path `"/Niagara/Modules/Update/Color/Color.Color"`.
+8. **Omitted Inputs Reset to Default on `Write`**: `Write` treats omitted module inputs as default resets. Use scoped `Edit` when changing only a few lines of an existing module.
+9. **Inherited Module Protection**: Deleting or reordering `:inherited true` modules/renderers fails safely. Toggle `:enabled false` or override inputs instead.
+10. **CustomHlsl Pin Name Matching**: Every `(pin `VarName` :dir "in"|"out" ...)` name must match the exact HLSL identifier inside `:code "..."`. Literal newlines inside quotes are valid and preferred.
+11. **Stale `Revision` on `Edit`**: If the asset changed in UE since your last `Read`, `Edit` rejects with a revision mismatch. Call `Read(AssetPath, Scope)` again and reapply your `Edit`.

@@ -1,0 +1,31 @@
+(system `$system`
+  (settings :`WarmupTime` 0.5)
+  (user-vars
+    (var `User.CoreColor` :type "LinearColor" :default [1.0 0.55 0.15 1.0])
+    (var `User.Speed` :type "Float" :default 220.0)))
+
+(emitter `Sparks`
+  (settings :`bDeterminism` true :`RandomSeed` 42)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :`SpawnRate` 60.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 0.8 :`Maximum` 2.0) :`Color` (link `User.CoreColor`) :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 14.0)
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :`Velocity Strength` (link `User.Speed`) :`Cone Angle` 28.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState")
+    (module `GravityForce` :script "/Niagara/Modules/Update/Forces/GravityForce.GravityForce" :`Gravity` [0.0 0.0 -320.0])
+    (module `Drag` :script "/Niagara/Modules/Update/Forces/Drag.Drag" :`Use Linear Drag` true :`Drag` (hlsl "lerp(0.15, 1.8, Particles.NormalizedAge)"))
+    (module `ScaleSpriteSize` :script "/Niagara/Modules/Update/Size/ScaleSpriteSize.ScaleSpriteSize" :`Uniform Curve Sprite Scale`
+      (curve :interp "Cubic"
+        (0.0 0.3)
+        (0.2 1.2)
+        (1.0 0.0)))
+    (module `Color` :script "/Niagara/Modules/Update/Color/Color.Color" :`Color`
+      (dynamic `ColorFromCurve` :script "/Niagara/DynamicInputs/ValueFromCurve/ColorFromCurve.ColorFromCurve" :`ColorCurve`
+        (color-curve
+          (0.0 [4.0 3.2 1.2 1.0])
+          (0.45 [3.5 1.1 0.15 1.0])
+          (1.0 [1.2 0.1 0.02 0.0]))))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity"))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned :`FacingMode` FaceCamera))

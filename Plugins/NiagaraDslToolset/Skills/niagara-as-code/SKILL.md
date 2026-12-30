@@ -1,0 +1,103 @@
+---
+name: niagara-as-code
+description: >-
+  Author, read, edit, compile, diff, and Git-sync Unreal Engine 5.9 Niagara assets using the
+  native `NiagaraDslToolset` plugin (`.ndsl` S-expression text DSL). Covers full
+  `UNiagaraSystem`, standalone `UNiagaraEmitter` templates & `(inherits ...)`, standalone
+  `UNiagaraScript` (`Module`/`DynamicInput`/`Function`), Scratch Pad 2D graphs with multi-line
+  `CustomHlsl` & `StaticSwitch`, UE 5.9 Stateless/Lightweight emitters, Event Handlers, GPU
+  Simulation Stages, UserVars/NDC, in-place module reordering, persistent non-compiled `;`
+  comments, and `.ndsl` Git disk mirroring. Activate whenever the user asks to create, read,
+  modify, debug, refactor, diff, export, import, or review any UE 5.9 Niagara asset or `.ndsl`
+  file via `NiagaraDslToolset`.
+---
+
+# NiagaraAsCode — `NiagaraDslToolset` Plugin Usage Skill
+
+Use this skill to control Unreal Engine 5.9 Niagara assets directly as canonical `.ndsl` text via the native `NiagaraDslToolset` plugin—with transactional rollback, `Revision` concurrency locking, live open-editor ViewModel sync, and Git-ready `.ndsl` disk mirroring.
+
+> **Plugin Scope**: `NiagaraDslToolset` translates between UE Niagara assets (`UNiagaraSystem`, `UNiagaraEmitter`, `UNiagaraScript`) and `.ndsl` text. External Materials, Textures, and Meshes are out of scope—reference existing UE asset paths (e.g. `"/Game/.../M_MyMat.M_MyMat"` or `"/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"`).
+
+---
+
+## 0. Connect to Unreal Engine 5.9 MCP
+
+1. Ensure Unreal Engine 5.9 Editor is running with UE's built-in MCP server enabled (`UnrealEditor.exe "Path/To/Project.uproject" -ModelContextProtocolPort=8000`) and connected to your MCP client.
+2. Discover the active MCP server and confirm the toolset:
+   - Call `list_toolsets` → locate `NiagaraDslToolset` (`NiagaraDslToolset.NiagaraDslToolset`).
+   - Call `describe_toolsets` / `describe_tools` whenever you need exact JSON parameter schemas.
+   - In unattended UE Python batch scripts, call the same API via `unreal.NiagaraDslToolset.<snake_case_name>(...)`.
+
+---
+
+## 1. Tool Surface (`NiagaraDslToolset.NiagaraDslToolset` — 14 Functions)
+
+> **UE 5.9 MCP Exact Call Convention**: Always pass `toolset_name: "NiagaraDslToolset.NiagaraDslToolset"` and **exact `camelCase` JSON keys** (UE's MCP schema enforces `additionalProperties: false`). In UE Python, use `unreal.NiagaraDslToolset.<snake_case>(...)`.
+
+| Category | `tool_name` | Exact MCP JSON Arguments (`camelCase`) | Purpose |
+|---|---|---|---|
+| **Create** | `CreateSystem` | `assetName`, `folderPath` | Creates empty `UNiagaraSystem` → returns canonical `AssetPath` |
+| **Create** | `CreateEmitter` | `assetName`, `folderPath`, `parentEmitterPath?` | Creates standalone `UNiagaraEmitter` (empty or inheriting parent) |
+| **Create** | `CreateScript` | `assetName`, `folderPath`, `usage?` (`"Module"`\|`"DynamicInput"`\|`"Function"`) | Creates standalone `UNiagaraScript` |
+| **Read/Write** | `Read` | `assetPath`, `scope?` | Reads canonical `.ndsl` + `revision` token (System/Emitter/Script) |
+| **Read/Write** | `Write` | `assetPath`, `dsl`, `scope?` | Full-scope transactional write (upserts entries; auto-rollbacks on compile error) |
+| **Read/Write** | `Edit` | `assetPath`, `edits: [{oldString, newString, bReplaceAll?}]`, `revision`, `scope?` | Ordered exact string replacements guarded by `revision` |
+| **Compile** | `Compile` | `assetPath`, `bWaitForGPUShaders?` (`true`), `bForce?` (`false`) | Synchronous compile + GPU compute shader wait + `errors`/`warnings` |
+| **Inspect** | `Docs` | `{}` | Returns live GraphDsl + NiagaraDsl dialect documentation |
+| **Inspect** | `Schema` | `assetPath`, `nodeType` | Inspects inputs, types, enums, StaticSwitches for Module/DynamicInput/Renderer/DI/StatelessModule |
+| **Inspect** | `Diff` | `oldAssetPath`, `newAssetPath` | Canonical unified line diff between two Systems, Emitters, or Scripts |
+| **Git Sync** | `ExportToFile` | `assetPath`, `filePath?` | Exports asset to `<ProjectDir>/NiagaraDsl/.../*.ndsl` (or explicit path) |
+| **Git Sync** | `ImportFromFile` | `filePath`, `assetPath?`, `bCreateIfMissing?` (`true`) | Imports `.ndsl` file transactionally (auto-creates System/Emitter/Script) |
+| **Git Sync** | `SyncFolderToDisk` | `contentFolder?` (`"/Game"`), `diskFolder?` | Batch-exports all Niagara assets under `contentFolder` to `.ndsl` |
+| **Git Sync** | `SetDiskSyncOptions` | `bAutoExportOnAssetSave?`, `bAutoImportOnDiskChange?`, `mirrorRootDir?` | Toggles auto-export on UE save and optional reverse file watcher |
+
+---
+
+## 2. The 7 Usage Rules
+
+1. **Query `Schema` Before Guessing**: Never invent module input names, enum entries, renderer properties, or Data Interface field names. Call `Schema(AssetPath, NodeType)` (or `Docs()` once if needed).
+2. **`Read` Before `Edit` & Narrow Your `Scope`**: Always pass the latest `Revision` and exact `Scope` (`""`, `"system"`, `"emitter/<Name>"`, or `"scratch-pad/<Name>"`). On existing assets, prefer scoped `Edit` over full `Write` so untouched emitters/modules remain unmodified.
+3. **Respect Upsert & Explicit Deletion**: Omitting a top-level `(emitter ...)` or `(scratch-pad ...)` on `Write` **keeps** it (with a warning). Delete explicitly via `(emitter `Name` :!delete)` or `(scratch-pad `Name` :!delete)`.
+4. **Never Delete or Reorder `:inherited true` Items**: Inherited modules/renderers come from a parent emitter. Keep them in place; edit their `:enabled` state and input overrides only.
+5. **Run `Compile(bWaitForGPUShaders=true)` After Editing**: `Write`/`Edit` validates VM & HLSL translation transactionally and rolls back automatically on error, while GPU compute shaders finish compiling asynchronously—always call `Compile(AssetPath, true)` and confirm `bSuccess == true` and zero `Errors`.
+6. **Use `;` Comments for Documentation**: Leading/trailing `;` comments on top-level containers, stages, modules, `set-params`, events, sim-stages, renderers, and 2D `(bind ...)` nodes persist in non-compiled UE metadata (`NodeComment`/`StackNote`/`ScriptMetaData`) without affecting HLSL compilation.
+7. **Reference Verified Asset Paths Only**: Confirm external Material/Mesh/Texture paths exist before writing them into `:Material` or `(object "...")`. Default fallback: `"/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"`.
+
+---
+
+## 3. Asset & Mode Selection Map
+
+| Need | Plugin Feature to Use | Key `.ndsl` Construct |
+|---|---|---|
+| Standard CPU particle stack | Standard Emitter inside `UNiagaraSystem` | `(emitter `Name` (stage `EmitterUpdate` ...) (stage `ParticleSpawn` ...) (stage `ParticleUpdate` ...) ...)` |
+| High-count GPU sim or Simulation Stages | GPU Emitter inside `UNiagaraSystem` | `(settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")` + optional `(sim-stage ...)` |
+| UE 5.9 Lightweight / Stateless emitter | Stateless Emitter inside `UNiagaraSystem` | `(emitter `Name` :mode "Stateless" (spawn-info ...) (module `NiagaraStatelessModule_...` ...) ...)` |
+| Cross-emitter event triggering | Event Handler stack | Source: `bRequiresPersistentIDs true` + `Generate*Event`; Target: `(event-handler ... :source-emitter ...)` |
+| System-local custom graph / multi-line HLSL | Embedded Scratch Pad | `(scratch-pad `Name` (bind ...))` mounted via `:script "scratch-pad/Name"` |
+| Project-wide reusable Module / DynamicInput / Function | Standalone `UNiagaraScript` | `CreateScript(...)` → `(script `Name` :usage "Module" ... (bind `sw_1` (`StaticSwitch` ...)))` |
+| Project-wide reusable Emitter template | Standalone `UNiagaraEmitter` + Inheritance | `CreateEmitter(...)` → child emitter uses `(inherits "/Game/.../NE_Base.NE_Base")` |
+
+> **Engine Limit**: UE 5.9 does not support standalone Stateless `.uasset` emitter files—Stateless mode is supported only inside `UNiagaraSystem`.
+
+---
+
+## 4. Standard 4-Step Execution Flow
+
+1. **Discover**: Call `Schema(AssetPath, NodeType)` for any unfamiliar module, dynamic input, renderer, or DI; verify external material/mesh paths if referencing project assets.
+2. **Create or Read**:
+   - New asset: `CreateSystem` / `CreateEmitter` / `CreateScript`, then `Write(AssetPath, Dsl, "")`.
+   - Existing asset: `Read(AssetPath, Scope)` to obtain canonical `.ndsl` + `Revision`, then apply targeted `Edit(AssetPath, Edits, Revision, Scope)`.
+   - If `Write`/`Edit` fails, the asset was rolled back cleanly—fix the reported error and retry.
+3. **Compile & Verify**: Call `Compile(AssetPath, bWaitForGPUShaders=true)` and confirm `bSuccess == true` and empty `Errors`. Check `Warnings` and canonical output from `Write`/`Edit` to confirm no properties were dropped.
+4. **Save & Git Sync**: Save the `.uasset` (auto-mirrors `.ndsl` under `<ProjectDir>/NiagaraDsl/...` when `bAutoExportOnAssetSave` is enabled), or explicitly call `ExportToFile` / `SyncFolderToDisk` / `Diff` as needed.
+
+---
+
+## 5. Reference Manuals (Read On Demand)
+
+- **Exact `.ndsl` Grammar, All 12 Value Forms, Scratch Pad / StaticSwitch / Stateless Syntax & Technical Pitfalls**:
+  [references/dsl-syntax-and-pitfalls.md](./references/dsl-syntax-and-pitfalls.md)
+- **Verified Canonical `.ndsl` Examples (All Plugin Features)**:
+  [references/dsl-examples.md](./references/dsl-examples.md)
+- **Compile Verification & Git `.ndsl` Disk Sync Workflow**:
+  [references/git-sync-and-verification.md](./references/git-sync-and-verification.md)

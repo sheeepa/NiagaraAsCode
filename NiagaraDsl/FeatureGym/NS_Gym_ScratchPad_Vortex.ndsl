@@ -1,0 +1,39 @@
+(system `$system`
+  (settings :`WarmupTime` 1.0))
+
+(scratch-pad `SpiralForce`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1` (pin `Particles.Position` :type "Position") (pin `Particles.Velocity` :type "Vector") (pin `Engine.DeltaTime` :type "Float") (pin `Module.SwirlStrength` :type "Float" :default 460.0) (pin `Module.LiftForce` :type "Float" :default 160.0)))
+  (bind `hlsl_1` (`CustomHlsl` :title "ComputeHelixVortex" :code "float3 radial = float3(Pos.x, Pos.y, 0.0);
+float dist = max(length(radial), 1.0);
+float3 tangent = float3(-radial.y, radial.x, 0.0) / dist;
+float3 inward = -(radial / dist) * (dist * 1.8);
+OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;" (pin `Pos` :dir "in" :type "Position" :value `get_1.Particles.Position`) (pin `Vel` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`) (pin `Dt` :dir "in" :type "Float" :value `get_1.Engine.DeltaTime`) (pin `Strength` :dir "in" :type "Float" :value `get_1.Module.SwirlStrength`) (pin `Lift` :dir "in" :type "Float" :value `get_1.Module.LiftForce`) (pin `OutVel` :dir "out" :type "Vector")))
+  (bind `set_1` (`MapSet` :in `in_1` (pin `Particles.Velocity` :type "Vector" :value `hlsl_1.OutVel`)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(emitter `HelixVortex`
+  (settings :`bLocalSpace` true :`bDeterminism` true :`RandomSeed` 19)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :`SpawnRate` 95.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 1.8 :`Maximum` 2.6) :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 11.0)
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :`Velocity Strength` 115.0 :`Cone Angle` 68.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState")
+    (module `SpiralForce` :script "scratch-pad/SpiralForce" :`SwirlStrength` 520.0 :`LiftForce` 175.0)
+    (module `Drag` :script "/Niagara/Modules/Update/Forces/Drag.Drag" :`Use Linear Drag` true :`Drag` 1.25)
+    (module `ScaleSpriteSize` :script "/Niagara/Modules/Update/Size/ScaleSpriteSize.ScaleSpriteSize" :`Uniform Curve Sprite Scale`
+      (curve :interp "Cubic"
+        (0.0 0.25)
+        (0.35 1.15)
+        (1.0 0.0)))
+    (module `Color` :script "/Niagara/Modules/Update/Color/Color.Color" :`Color`
+      (dynamic `ColorFromCurve` :script "/Niagara/DynamicInputs/ValueFromCurve/ColorFromCurve.ColorFromCurve" :`ColorCurve`
+        (color-curve
+          (0.0 [0.3 3.6 4.2 1.0])
+          (0.55 [0.8 1.4 4.2 0.95])
+          (1.0 [4.0 2.4 0.5 0.0]))))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity"))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))

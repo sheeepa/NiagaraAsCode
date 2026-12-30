@@ -1,0 +1,59 @@
+; 烟花事件联动演示：Rocket 粒子死亡时发出 DeathEvent，触发 Burst 炸开二级粉金火花
+(system `$system`
+  (settings :`WarmupTime` 1.2)
+  (user-vars
+    (var `User.BurstSizeCurve` :type "/Script/Niagara.NiagaraDataInterfaceCurve" :default
+      (curve :interp "Cubic"
+        (0.0 0.25)
+        (0.25 1.3)
+        (1.0 0.0)))
+    (var `User.FireworkMat` :type "/Script/Engine.MaterialInterface" :default (object "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+    (var `User.LaunchSpeed` :type "Float" :default 400.0)))
+
+; 二级爆炸发射器：不主动发射，仅监听 Rocket 的 DeathEvent 生成 28 颗礼花弹
+(emitter `Burst`
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self"))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 0.9 :`Maximum` 1.5) :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 14.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState")
+    (module `GravityForce` :script "/Niagara/Modules/Update/Forces/GravityForce.GravityForce" :`Gravity` [0.0 0.0 -260.0])
+    (module `Drag` :script "/Niagara/Modules/Update/Forces/Drag.Drag" :`Use Linear Drag` true :`Drag` 1.6)
+    (module `ScaleSpriteSize` :script "/Niagara/Modules/Update/Size/ScaleSpriteSize.ScaleSpriteSize" :`Uniform Curve Sprite Scale`
+      (curve :interp "Cubic"
+        (0.0 0.3)
+        (0.25 1.25)
+        (1.0 0.0)))
+    (module `Color` :script "/Niagara/Modules/Update/Color/Color.Color" :`Color`
+      (dynamic `ColorFromCurve` :script "/Niagara/DynamicInputs/ValueFromCurve/ColorFromCurve.ColorFromCurve" :`ColorCurve`
+        (color-curve
+          (0.0 [4.5 3.8 1.5 1.0])
+          (0.35 [4.2 0.7 2.6 1.0])
+          (1.0 [1.6 0.15 0.6 0.0]))))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity"))
+  (event-handler `EventHandler_0` :source-emitter `Rocket` :source-event `DeathEvent` :execution-mode "SpawnedParticles" :spawn-number 28 :max-events 64
+    (module `ReceiveDeathEvent` :script "/Niagara/Modules/Events/ReceiveDeathEvent.ReceiveDeathEvent")
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :`Velocity Strength` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 160.0 :`Maximum` 260.0) :`Cone Angle` 180.0))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))
+
+(emitter `Rocket`
+  (settings :`bRequiresPersistentIDs` true)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :`SpawnRate` 1.2))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 0.95 :`Maximum` 1.25) :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 18.0)
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :`Velocity Strength` (link `User.LaunchSpeed`) :`Cone Angle` 12.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState")
+    (module `GenerateDeathEvent` :script "/Niagara/Modules/Events/GenerateDeathEvent.GenerateDeathEvent")
+    (module `GravityForce` :script "/Niagara/Modules/Update/Forces/GravityForce.GravityForce" :`Gravity` [0.0 0.0 -180.0])
+    (module `Color` :script "/Niagara/Modules/Update/Color/Color.Color" :`Color`
+      (dynamic `ColorFromCurve` :script "/Niagara/DynamicInputs/ValueFromCurve/ColorFromCurve.ColorFromCurve" :`ColorCurve`
+        (color-curve
+          (0.0 [4.0 3.6 2.2 1.0])
+          (1.0 [4.5 2.0 0.4 1.0]))))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity"))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))
+

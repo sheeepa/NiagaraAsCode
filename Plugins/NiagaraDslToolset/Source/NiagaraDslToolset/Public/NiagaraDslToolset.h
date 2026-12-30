@@ -1,0 +1,247 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GraphDsl/GraphDslServiceTypes.h"
+#include "ToolsetRegistry/ToolsetDefinition.h"
+
+#include "NiagaraDslToolset.generated.h"
+
+/** Result of an explicit synchronous Niagara system compilation check. */
+USTRUCT(BlueprintType)
+struct FNiagaraDslCompileResult
+{
+	GENERATED_BODY()
+
+	/** True when compilation finished with zero script errors. */
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	bool bSuccess = false;
+
+	/** Aggregate compile status string (e.g. UpToDate, UpToDateWithWarnings, Error). */
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	FString Status;
+
+	/** Number of compilable scripts inspected across the system and emitters. */
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	int32 CompiledScripts = 0;
+
+	/** Compile errors collected across all scripts. */
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	TArray<FString> Errors;
+
+	/** Compile warnings collected across all scripts. */
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	TArray<FString> Warnings;
+};
+
+/** Result of a batch folder export / disk sync operation. */
+USTRUCT(BlueprintType)
+struct FNiagaraDslDiskSyncResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	bool bSuccess = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	int32 ExportedCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	TArray<FString> Files;
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	TArray<FString> Errors;
+};
+
+/**
+ * Graph DSL toolset for Unreal Engine UNiagaraSystem, standalone UNiagaraEmitter,
+ * and standalone UNiagaraScript (Module / DynamicInput / Function) assets.
+ * Provides canonical text Read, transactional Write/Edit, Schema inspection, Diff,
+ * zero-template asset creation, synchronous Compile, persistent comments, and Git-ready .ndsl disk sync.
+ */
+UCLASS(BlueprintType)
+class NIAGARADSLTOOLSET_API UNiagaraDslToolset : public UToolsetDefinition
+{
+	GENERATED_BODY()
+
+public:
+
+	/**
+	 * Creates a new empty UNiagaraSystem asset (no template required) and returns its canonical
+	 * object path (e.g. "/Game/VFX/NS_Sparks.NS_Sparks") ready for Write or Read.
+	 *
+	 * @param AssetName  Name of the new Niagara System asset (without extension).
+	 * @param FolderPath Content folder path (e.g. "/Game/VFX").
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString CreateSystem(const FString& AssetName, const FString& FolderPath);
+
+	/**
+	 * Creates a new standalone UNiagaraEmitter template asset (empty or inheriting from ParentEmitterPath)
+	 * and returns its canonical object path (e.g. "/Game/VFX/NE_BaseSparks.NE_BaseSparks").
+	 *
+	 * @param AssetName         Name of the new standalone Niagara Emitter asset.
+	 * @param FolderPath        Content folder path (e.g. "/Game/VFX").
+	 * @param ParentEmitterPath Optional parent UNiagaraEmitter path to inherit from.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString CreateEmitter(
+		const FString& AssetName,
+		const FString& FolderPath,
+		const FString& ParentEmitterPath = TEXT(""));
+
+	/**
+	 * Creates a new standalone UNiagaraScript asset (Module, DynamicInput, or Function)
+	 * and returns its canonical object path (e.g. "/Game/VFX/NM_SpiralForce.NM_SpiralForce").
+	 *
+	 * @param AssetName  Name of the new standalone Niagara Script asset.
+	 * @param FolderPath Content folder path (e.g. "/Game/VFX").
+	 * @param Usage      "Module", "DynamicInput", or "Function" (defaults to "Module").
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString CreateScript(
+		const FString& AssetName,
+		const FString& FolderPath,
+		const FString& Usage = TEXT("Module"));
+
+	/**
+	 * Reads a Niagara System (or a single scope) as canonical S-expression DSL and returns
+	 * the Revision token required by Edit.
+	 *
+	 * Scope is "" for the whole system, "system" for system settings/user-vars/system stages,
+	 * or "emitter/<EmitterName>" for one emitter. Backtick-quote a segment containing spaces
+	 * or `/`.
+	 *
+	 * @param AssetPath Path to the Niagara System, e.g. "/Game/VFX/NS_Sparks.NS_Sparks".
+	 * @param Scope     Sub-document selector; empty selects the whole asset.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Read"), Category = "NiagaraDsl")
+	static FGraphDslReadResult Read(
+		const FString& AssetPath,
+		const FString& Scope = TEXT(""));
+
+	/**
+	 * Transactionally applies a Niagara DSL document and returns its canonical form and a new
+	 * revision. Any parse, semantic, or compile-regression error rolls the asset back cleanly.
+	 *
+	 * Top-level entries use upsert semantics: omitted entries remain with a warning. Delete an
+	 * emitter explicitly with (emitter `Name` :!delete).
+	 *
+	 * @param AssetPath Path to the Niagara System.
+	 * @param Dsl       Complete DSL document for the selected scope.
+	 * @param Scope     Sub-document selector; empty selects the whole asset.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write", NonTransactableToolCall), Category = "NiagaraDsl")
+	static FGraphDslWriteResult Write(
+		const FString& AssetPath,
+		const FString& Dsl,
+		const FString& Scope = TEXT(""));
+
+	/**
+	 * Applies ordered exact string replacements to the latest session text and commits
+	 * transactionally. Revision must match the latest Read, Write, or Edit for the same asset
+	 * and scope. Any failure leaves the asset unchanged.
+	 *
+	 * @param AssetPath Path to the Niagara System.
+	 * @param Edits     Ordered list of exact text replacements to apply.
+	 * @param Revision  Revision token from the most recent Read/Write/Edit on this asset/scope.
+	 * @param Scope     Sub-document selector from the operation that returned Revision.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write", NonTransactableToolCall), Category = "NiagaraDsl")
+	static FGraphDslWriteResult Edit(
+		const FString& AssetPath,
+		const TArray<FGraphDslTextReplacement>& Edits,
+		const FString& Revision,
+		const FString& Scope = TEXT(""));
+
+	/**
+	 * Explicitly compiles a Niagara System and waits synchronously until compilation completes
+	 * (including GPU compute shaders when bWaitForGPUShaders is true). Use this before visual
+	 * testing whenever GPU emitters or custom HLSL expressions were edited.
+	 *
+	 * @param AssetPath          Path to the Niagara System.
+	 * @param bWaitForGPUShaders When true, also waits for GPU compute shader compilation.
+	 * @param bForce             When true, forces a full recompile even if cached.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Execute"), Category = "NiagaraDsl")
+	static FNiagaraDslCompileResult Compile(
+		const FString& AssetPath,
+		bool bWaitForGPUShaders = true,
+		bool bForce = false);
+
+	/**
+	 * Returns the Graph DSL common grammar followed by the complete Niagara DSL dialect reference.
+	 * Read this before your first Write or Edit.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Read"), Category = "NiagaraDsl")
+	static FString Docs();
+
+	/**
+	 * Returns the canonical DSL schema `(node ...)` for a Niagara Module script, Dynamic Input
+	 * script, Renderer class, or Data Interface class. Accepts either a full asset/class path
+	 * or an unambiguous short name (e.g. "InitializeParticle", "UniformRangedFloat",
+	 * "NiagaraSpriteRendererProperties", "NiagaraDataInterfaceCurve").
+	 *
+	 * @param AssetPath Context Niagara System asset path (may be any valid Niagara System).
+	 * @param NodeType  Module/DynamicInput script path or short name, or Renderer/DI class name.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Read"), Category = "NiagaraDsl")
+	static FString Schema(const FString& AssetPath, const FString& NodeType);
+
+	/**
+	 * Returns a unified line diff of two Niagara assets (Systems, Emitters, or Scripts) rendered as canonical DSL.
+	 * Returns an empty string when both assets are canonically identical.
+	 *
+	 * @param OldAssetPath Path to the baseline Niagara asset.
+	 * @param NewAssetPath Path to the updated Niagara asset.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Read"), Category = "NiagaraDsl")
+	static FString Diff(const FString& OldAssetPath, const FString& NewAssetPath);
+
+	/**
+	 * Exports a UNiagaraSystem, UNiagaraEmitter, or UNiagaraScript to a Git-ready UTF-8 .ndsl file on disk.
+	 * When FilePath is omitted, writes to the deterministic mirrored path under <ProjectDir>/NiagaraDsl/.
+	 * Returns the absolute written file path.
+	 *
+	 * @param AssetPath Path to the Niagara asset.
+	 * @param FilePath  Optional explicit output .ndsl file path (project-relative or absolute).
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString ExportToFile(const FString& AssetPath, const FString& FilePath = TEXT(""));
+
+	/**
+	 * Imports a .ndsl text file from disk into a Unreal Niagara asset transactionally (with compile rollback).
+	 * When AssetPath is omitted, infers it from the file's path under <ProjectDir>/NiagaraDsl/.
+	 * When bCreateIfMissing is true, automatically creates a missing System, Emitter, or Script asset first.
+	 *
+	 * @param FilePath         Path to the .ndsl file (project-relative or absolute).
+	 * @param AssetPath        Optional explicit target UE asset path.
+	 * @param bCreateIfMissing Create the target Niagara asset automatically if it does not yet exist.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write", NonTransactableToolCall), Category = "NiagaraDsl")
+	static FGraphDslWriteResult ImportFromFile(
+		const FString& FilePath,
+		const FString& AssetPath = TEXT(""),
+		bool bCreateIfMissing = true);
+
+	/**
+	 * Batch-exports all Niagara Systems, Emitters, and Scripts under ContentFolder (default "/Game")
+	 * into deterministic mirrored .ndsl text files for Git version control and text code review.
+	 *
+	 * @param ContentFolder Content root to scan (default "/Game").
+	 * @param DiskFolder    Optional override disk root (defaults to Project Settings MirrorRootDir).
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FNiagaraDslDiskSyncResult SyncFolderToDisk(
+		const FString& ContentFolder = TEXT("/Game"),
+		const FString& DiskFolder = TEXT(""));
+
+	/**
+	 * Updates Git disk sync settings (auto-export on .uasset save, live reverse file watcher on .ndsl edits,
+	 * and optional mirror folder path) and immediately refreshes the active directory watcher.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write"), Category = "NiagaraDsl")
+	static FString SetDiskSyncOptions(
+		bool bAutoExportOnAssetSave = true,
+		bool bAutoImportOnDiskChange = false,
+		const FString& MirrorRootDir = TEXT(""));
+};

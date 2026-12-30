@@ -1,0 +1,36 @@
+# Unreal Engine build & transient artifacts
+Binaries/
+Build/
+DerivedDataCache/
+Intermediate/
+Saved/
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+Plugins/*/Saved/
+
+# IDE & OS files
+.vs/
+.vscode/
+.idea/
+.vsconfig
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.user
+*.code-workspace
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary stress-test / automated test sandbox content
+Content/_StressTest/
+Content/_Retest11/
+Content/_LiveMcpVerify/
+Content/Tests/
+NiagaraDsl/_StressTest/
+NiagaraDsl/_Retest11/
+NiagaraDsl/_LiveMcpVerify/
+NiagaraDsl/Tests/

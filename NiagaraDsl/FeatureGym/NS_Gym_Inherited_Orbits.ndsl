@@ -1,0 +1,47 @@
+; 继承复用演示系统：两个子发射器同时继承独立母版 NE_Gym_BaseOrbiter，通过 StaticSwitch 切换出“金色螺旋”和“冰蓝直冲”两种截然不同的效果
+(system `$system`
+  (settings :`WarmupTime` 1.0))
+
+; 子发射器 A：保持母版螺旋模式，仅微调速率
+(emitter `GoldOrbits`
+  (inherits "/Game/FeatureGym/Library/NE_Gym_BaseOrbiter.NE_Gym_BaseOrbiter")
+  (settings :`bLocalSpace` true :`bDeterminism` true :`RandomSeed` 23)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :inherited true :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :inherited true :`SpawnRate` 65.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :inherited true :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 1.5 :`Maximum` 2.3) :`Color` [4.2 2.8 0.4 1.0] :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 12.0)
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :inherited true :`Velocity Strength` 95.0 :`Cone Angle` 65.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState" :inherited true)
+    (module `NM_Gym_OrbitPulse` :script "/Game/FeatureGym/Library/NM_Gym_OrbitPulse.NM_Gym_OrbitPulse" :inherited true :`OrbitSpeed` 460.0 :`RiseSpeed` 155.0)
+    (module `Drag` :script "/Niagara/Modules/Update/Forces/Drag.Drag" :inherited true :`Use Linear Drag` true :`Drag` 1.1)
+    (module `ScaleSpriteSize` :script "/Niagara/Modules/Update/Size/ScaleSpriteSize.ScaleSpriteSize" :inherited true :`Uniform Curve Sprite Scale`
+      (curve :interp "Cubic"
+        (0.0 0.25)
+        (0.35 1.15)
+        (1.0 0.0)))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity" :inherited true))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :inherited true :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))
+
+; 子发射器 B：继承同一母版，但关闭 StaticSwitch 开关（UseOrbitMode=false）并改冰蓝色，呈现中央笔直升腾流
+(emitter `IcePlume`
+  (inherits "/Game/FeatureGym/Library/NE_Gym_BaseOrbiter.NE_Gym_BaseOrbiter")
+  (settings :`bLocalSpace` true :`bDeterminism` true :`RandomSeed` 29)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :inherited true :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :inherited true :`SpawnRate` 40.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :inherited true :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 1.2 :`Maximum` 1.9) :`Color` [0.4 3.4 4.5 1.0] :`Sprite Size Mode` "Uniform")
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :inherited true :`Velocity Strength` 40.0 :`Cone Angle` 15.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState" :inherited true)
+    (module `NM_Gym_OrbitPulse` :script "/Game/FeatureGym/Library/NM_Gym_OrbitPulse.NM_Gym_OrbitPulse" :inherited true :`RiseSpeed` 240.0 :`UseOrbitMode` false)
+    (module `Drag` :script "/Niagara/Modules/Update/Forces/Drag.Drag" :inherited true :`Use Linear Drag` true :`Drag` 0.8)
+    (module `ScaleSpriteSize` :script "/Niagara/Modules/Update/Size/ScaleSpriteSize.ScaleSpriteSize" :inherited true :`Uniform Curve Sprite Scale`
+      (curve :interp "Cubic"
+        (0.0 0.25)
+        (0.35 1.15)
+        (1.0 0.0)))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity" :inherited true))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :inherited true :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))

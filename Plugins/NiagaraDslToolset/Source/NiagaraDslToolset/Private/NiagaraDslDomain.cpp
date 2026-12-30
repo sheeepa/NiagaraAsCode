@@ -1,0 +1,611 @@
+#include "NiagaraDslDomain.h"
+
+#include "NiagaraDslDocs.h"
+#include "NiagaraDslErrorCodes.h"
+#include "NiagaraDslLower.h"
+#include "NiagaraDslNiagaraBridge.h"
+#include "NiagaraDslRaise.h"
+#include "NiagaraDslScratchPad.h"
+#include "NiagaraDslToolset.h"
+#include "NiagaraDslValueCodec.h"
+#include "GraphDsl/GraphDslLowerKit.h"
+#include "GraphDsl/GraphDslSchemaForms.h"
+#include "NiagaraDataInterface.h"
+#include "NiagaraEmitter.h"
+#include "NiagaraExternalSystemEditorUtilities.h"
+#include "NiagaraGraph.h"
+#include "NiagaraRendererProperties.h"
+#include "NiagaraScript.h"
+#include "NiagaraScriptSource.h"
+
+namespace UE::GraphDsl::NiagaraDsl
+{
+	namespace
+	{
+		void ReportInvalidAssetType(UObject* Asset, FGraphDslError& OutError)
+		{
+			OutError = FGraphDslError::Make(
+				ErrorCodes::InvalidAsset,
+				EGraphDslErrorKind::BadArgs,
+				FString::Printf(TEXT("Expected a UNiagaraSystem, UNiagaraEmitter, or standalone UNiagaraScript asset, got '%s'."),
+					Asset ? *Asset->GetClass()->GetName() : TEXT("null")));
+		}
+
+		FDslForm BuildNiagaraInputTypeForm(const FNiagaraTypeDefinition& TypeDef)
+		{
+			if (TypeDef.IsEnum())
+			{
+				if (const UEnum* Enum = TypeDef.GetEnum())
+				{
+					TArray<FDslForm> Items;
+					Items.Add(FDslForm::MakeSymbol(TEXT("Enum")));
+					const int32 NumEnums = Enum->NumEnums() - 1;
+					for (int32 Idx = 0; Idx < NumEnums; ++Idx)
+					{
+						FString Name = Enum->GetNameStringByIndex(Idx);
+						int32 ColonIdx = INDEX_NONE;
+						if (Name.FindLastChar(TEXT(':'), ColonIdx))
+						{
+							Name = Name.Mid(ColonIdx + 1);
+						}
+						if (Name.StartsWith(TEXT("NewEnumerator")))
+						{
+							const FString Display = Enum->GetDisplayNameTextByIndex(Idx).ToString();
+							if (!Display.IsEmpty())
+							{
+								Name = Display;
+							}
+						}
+						Items.Add(Name.Contains(TEXT(" ")) ? FDslForm::MakeString(Name) : FDslForm::MakeSymbol(Name));
+					}
+					return FDslForm::MakeList(MoveTemp(Items));
+				}
+			}
+			return FDslForm::MakeSymbol(Codec::NiagaraTypeDefToTypeName(TypeDef));
+		}
+
+		bool BuildClassSchema(UClass* TargetClass, FGraphDslNodeSchema& OutSchema)
+		{
+			TArray<FDslForm> ParamDecls;
+			Schema::FPropertyTypeHook TypeHook = [](const FProperty& Prop, FDslForm& OutForm) -> bool
+			{
+				if (const FStructProperty* StructProp = CastField<FStructProperty>(&Prop))
+				{
+					if (StructProp->Struct == FNiagaraVariableAttributeBinding::StaticStruct())
+					{
+						OutForm = FDslForm::MakeSymbol(TEXT("AttributeBinding"));
+						return true;
+					}
+					if (StructProp->Struct == FNiagaraTypeDefinition::GetVec2Def().GetScriptStruct())
+					{
+						OutForm = FDslForm::MakeSymbol(TEXT("Vector2f"));
+						return true;
+					}
+					if (StructProp->Struct == FNiagaraTypeDefinition::GetVec3Def().GetScriptStruct() || StructProp->Struct == FNiagaraTypeDefinition::GetPositionStruct())
+					{
+						OutForm = FDslForm::MakeSymbol(TEXT("Vector3f"));
+						return true;
+					}
+					if (StructProp->Struct == FNiagaraTypeDefinition::GetVec4Def().GetScriptStruct())
+					{
+						OutForm = FDslForm::MakeSymbol(TEXT("Vector4f"));
+						return true;
+					}
+					if (StructProp->Struct == TBaseStructure<FLinearColor>::Get())
+					{
+						OutForm = FDslForm::MakeSymbol(TEXT("LinearColor"));
+						return true;
+					}
+				}
+				return false;
+			};
+
+			for (TFieldIterator<FProperty> It(TargetClass); It; ++It)
+			{
+				const FProperty* Prop = *It;
+				if (!Prop || !Prop->HasAnyPropertyFlags(CPF_Edit)
+					|| Prop->HasAnyPropertyFlags(CPF_Transient | CPF_Deprecated | CPF_EditConst | CPF_DisableEditOnInstance))
+				{
+					continue;
+				}
+				ParamDecls.Add(Schema::MakeDecl(Prop->GetName(), Schema::PropertyTypeForm(*Prop, TypeHook)));
+			}
+
+			OutSchema = Schema::MakeNodeSchema(TargetClass->GetName(), {}, {}, MoveTemp(ParamDecls), {});
+			return true;
+		}
+	}
+
+	FNiagaraDslDomain& FNiagaraDslDomain::Get()
+	{
+		static FNiagaraDslDomain Instance;
+		return Instance;
+	}
+
+	FNiagaraDslDomain::FNiagaraDslDomain()
+	{
+		Info.DomainName = FName(TEXT("niagara"));
+		Info.AssetClasses = {
+			UNiagaraSystem::StaticClass(),
+			UNiagaraEmitter::StaticClass(),
+			UNiagaraScript::StaticClass(),
+		};
+
+		// Top-level independently diffable & rebuildable containers.
+		Info.ContainerHeads = {
+			TEXT("system"),
+			TEXT("scratch-pad"),
+			TEXT("emitter"),
+			TEXT("script"),
+		};
+
+		// Body section statements (strictly disjoint from ContainerHeads, ValueFormHeads, and 17 core reserved heads).
+		Info.StatementHeads = {
+			TEXT("settings"),
+			TEXT("user-vars"),
+			TEXT("var"),
+			TEXT("stage"),
+			TEXT("event-handler"),
+			TEXT("sim-stage"),
+			TEXT("spawn-info"),
+			TEXT("module"),
+			TEXT("set-params"),
+			TEXT("set"),
+			TEXT("renderer"),
+			TEXT("pin"),
+			TEXT("inherits"),
+			TEXT("opaque"),
+		};
+
+		// Expression/value list forms (strictly disjoint from ContainerHeads & StatementHeads).
+		Info.ValueFormHeads = {
+			TEXT("link"),
+			TEXT("dynamic"),
+			TEXT("hlsl"),
+			TEXT("object"),
+			TEXT("curve"),
+			TEXT("color-curve"),
+			TEXT("di"),
+			TEXT("dist"),
+		};
+
+		// Multi-line block formatting heads (subset of Vocabulary).
+		Info.DisplayBlockHeads = {
+			TEXT("system"),
+			TEXT("scratch-pad"),
+			TEXT("emitter"),
+			TEXT("script"),
+			TEXT("user-vars"),
+			TEXT("stage"),
+			TEXT("event-handler"),
+			TEXT("sim-stage"),
+			TEXT("spawn-info"),
+			TEXT("module"),
+			TEXT("set-params"),
+			TEXT("renderer"),
+			TEXT("dynamic"),
+			TEXT("curve"),
+			TEXT("color-curve"),
+		};
+
+		// Full union of all dialect-owned heads (zero overlap with GraphDsl's 17 reserved heads).
+		Info.Vocabulary = {
+			TEXT("system"),
+			TEXT("scratch-pad"),
+			TEXT("emitter"),
+			TEXT("script"),
+			TEXT("settings"),
+			TEXT("user-vars"),
+			TEXT("var"),
+			TEXT("stage"),
+			TEXT("event-handler"),
+			TEXT("sim-stage"),
+			TEXT("spawn-info"),
+			TEXT("module"),
+			TEXT("set-params"),
+			TEXT("set"),
+			TEXT("renderer"),
+			TEXT("pin"),
+			TEXT("inherits"),
+			TEXT("opaque"),
+			TEXT("link"),
+			TEXT("dynamic"),
+			TEXT("hlsl"),
+			TEXT("object"),
+			TEXT("curve"),
+			TEXT("color-curve"),
+			TEXT("di"),
+			TEXT("dist"),
+		};
+
+		// Niagara is a hierarchical ordered stack tree, NOT a 2D wire-node graph.
+		Info.bExecStatementBodies = false;
+		Info.bWireValueForms = false;
+		Info.bStatementMatching = true;
+		Info.bStatementDeleteForms = false;
+		Info.bDomainOwnsLayout = true;
+		Info.AcceptedCoreMetaKeywords = {};
+		Info.DialectDocs = UsageDocs();
+	}
+
+	const FGraphDslDomainInfo& FNiagaraDslDomain::GetInfo() const
+	{
+		return Info;
+	}
+
+	bool FNiagaraDslDomain::Raise(UObject* Asset, const FString& Scope, TArray<FDslForm>& OutForms, FGraphDslError& OutError)
+	{
+		if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+		{
+			return RaiseSystem(*System, Scope, OutForms, OutError);
+		}
+		if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Asset))
+		{
+			return RaiseStandaloneEmitter(*Emitter, Scope, OutForms, OutError);
+		}
+		if (UNiagaraScript* Script = Cast<UNiagaraScript>(Asset))
+		{
+			if (!Scope.IsEmpty() && !Scope.Equals(TEXT("script"), ESearchCase::IgnoreCase))
+			{
+				OutError = FGraphDslError::Make(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+					FString::Printf(TEXT("Invalid scope '%s' for standalone UNiagaraScript '%s'. Use \"\"."), *Scope, *Script->GetName()));
+				return false;
+			}
+			FDslForm ScriptForm;
+			if (!ScratchPad::RaiseStandaloneScript(*Script, ScriptForm, OutError))
+			{
+				return false;
+			}
+			OutForms.Reset();
+			OutForms.Add(MoveTemp(ScriptForm));
+			return true;
+		}
+		ReportInvalidAssetType(Asset, OutError);
+		return false;
+	}
+
+	bool FNiagaraDslDomain::Lower(UObject* Asset, const FString& Scope, const TArray<FDslForm>& Forms, TArray<FString>& OutWarnings, FGraphDslError& OutError)
+	{
+		if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+		{
+			FNiagaraDslMutationScratch& Scratch = ScratchFor(System);
+			const bool bOk = LowerSystem(*System, Scope, Forms, Scratch.bEmitterListChanged, OutWarnings, OutError);
+			if (bOk && Bridge::HasAnyGpuEmitter(*System))
+			{
+				OutWarnings.Add(TEXT("System contains GPU emitter(s): VM and Niagara-HLSL translation passed; call NiagaraDslToolset.Compile(AssetPath, bWaitForGPUShaders=true) before visual testing to finish GPU compute shader compilation."));
+			}
+			return bOk;
+		}
+		if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Asset))
+		{
+			const bool bOk = LowerStandaloneEmitter(*Emitter, Scope, Forms, OutWarnings, OutError);
+			if (bOk && Bridge::IsGpuEmitter(*Emitter))
+			{
+				OutWarnings.Add(TEXT("Standalone emitter uses GPUComputeSim: VM and Niagara-HLSL translation passed; call NiagaraDslToolset.Compile(AssetPath, bWaitForGPUShaders=true) to verify GPU compute shader compilation."));
+			}
+			return bOk;
+		}
+		if (UNiagaraScript* Script = Cast<UNiagaraScript>(Asset))
+		{
+			static const TArray<FString> ScriptHeads = { TEXT("script") };
+			TArray<Forms::FDslDocument> Docs;
+			if (!Forms::PartitionDocuments(Forms, ScriptHeads, Docs, OutError))
+			{
+				return false;
+			}
+			if (Docs.Num() != 1 || !Docs[0].Head.Equals(TEXT("script"), ESearchCase::IgnoreCase) || !Docs[0].Form)
+			{
+				OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+					TEXT("A standalone UNiagaraScript document must contain exactly one top-level (script `Name` ...) container."));
+				return false;
+			}
+			return ScratchPad::LowerStandaloneScript(*Script, *Docs[0].Form, OutError);
+		}
+		ReportInvalidAssetType(Asset, OutError);
+		return false;
+	}
+
+	EGraphDslOpResult FNiagaraDslDomain::LowerEntry(UObject* Asset, const FGraphDslOpContext& Ctx, const FDslForm& EntryForm, TArray<FString>& OutWarnings, FGraphDslError& OutError)
+	{
+		if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+		{
+			FNiagaraDslMutationScratch& Scratch = ScratchFor(System);
+			const EGraphDslOpResult Res = LowerSingleEntry(*System, Ctx, EntryForm, Scratch.bEmitterListChanged, OutWarnings, OutError);
+			if (Res == EGraphDslOpResult::Succeeded && Bridge::HasAnyGpuEmitter(*System))
+			{
+				AddOpWarning(System, TEXT("System contains GPU emitter(s): VM and Niagara-HLSL translation passed; call NiagaraDslToolset.Compile(AssetPath, bWaitForGPUShaders=true) before visual testing to finish GPU compute shader compilation."));
+			}
+			return Res;
+		}
+		if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Asset))
+		{
+			if (!EntryForm.Head().Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
+			{
+				OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+					TEXT("Standalone UNiagaraEmitter only accepts a top-level (emitter ...) container."), FString(), EntryForm.Line);
+				return EGraphDslOpResult::Failed;
+			}
+			TArray<FDslForm> Single = { EntryForm };
+			return LowerStandaloneEmitter(*Emitter, TEXT(""), Single, OutWarnings, OutError)
+				? EGraphDslOpResult::Succeeded
+				: EGraphDslOpResult::Failed;
+		}
+		if (UNiagaraScript* Script = Cast<UNiagaraScript>(Asset))
+		{
+			if (!EntryForm.Head().Equals(TEXT("script"), ESearchCase::IgnoreCase))
+			{
+				OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+					TEXT("Standalone UNiagaraScript only accepts a top-level (script ...) container."), FString(), EntryForm.Line);
+				return EGraphDslOpResult::Failed;
+			}
+			return ScratchPad::LowerStandaloneScript(*Script, EntryForm, OutError)
+				? EGraphDslOpResult::Succeeded
+				: EGraphDslOpResult::Failed;
+		}
+		ReportInvalidAssetType(Asset, OutError);
+		return EGraphDslOpResult::Failed;
+	}
+
+	EGraphDslDeleteEntry FNiagaraDslDomain::DeleteEntry(UObject* Asset, const FString& Scope, const FString& Head, const FString& Name, FGraphDslError& OutError)
+	{
+		if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+		{
+			FNiagaraDslMutationScratch& Scratch = ScratchFor(System);
+			return DeleteSingleEntry(*System, Scope, Head, Name, Scratch.bEmitterListChanged, OutError);
+		}
+		OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+			TEXT("Top-level :!delete tombstones are only supported inside a UNiagaraSystem asset."));
+		return EGraphDslDeleteEntry::NotSupported;
+	}
+
+	void FNiagaraDslDomain::OnBeginMutation(UObject* Asset, const FString& Scope)
+	{
+		if (!Asset)
+		{
+			return;
+		}
+		FNiagaraDslMutationScratch& Scratch = ScratchFor(Asset);
+		Scratch.bEmitterListChanged = false;
+		if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+		{
+			// Synchronously join any in-flight async compilation worker BEFORE mutating UNiagaraGraph
+			// so worker threads never dereference freed/modified graph nodes during Lower or rollback.
+			if (System->HasActiveCompilations())
+			{
+				System->WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
+			}
+			Scratch.BaselineCompileErrors = Bridge::CountCurrentCompileErrors(*System);
+		}
+		else if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Asset))
+		{
+			Scratch.BaselineCompileErrors = Bridge::CountCurrentEmitterCompileErrors(*Emitter);
+		}
+		else if (UNiagaraScript* Script = Cast<UNiagaraScript>(Asset))
+		{
+			Scratch.BaselineCompileErrors = Bridge::CountCurrentScriptCompileErrors(*Script);
+		}
+	}
+
+	bool FNiagaraDslDomain::VerifyAfterMutation(UObject* Asset, const FString& Scope, FGraphDslError& OutError)
+	{
+		FNiagaraDslCompileResult CompileResult;
+		if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+		{
+			Bridge::CompileSystemSynchronously(*System, /*bWaitForGPUShaders=*/false, /*bForce=*/false, CompileResult);
+		}
+		else if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Asset))
+		{
+			Bridge::CompileStandaloneEmitterSynchronously(*Emitter, /*bWaitForGPUShaders=*/false, /*bForce=*/false, CompileResult);
+		}
+		else if (UNiagaraScript* Script = Cast<UNiagaraScript>(Asset))
+		{
+			Bridge::CompileStandaloneScriptSynchronously(*Script, /*bForce=*/true, CompileResult);
+		}
+		else
+		{
+			ReportInvalidAssetType(Asset, OutError);
+			return false;
+		}
+
+		const FNiagaraDslMutationScratch* Scratch = FindScratch(Asset);
+		const int32 BaselineErrors = Scratch ? Scratch->BaselineCompileErrors : 0;
+
+		if (!CompileResult.bSuccess && CompileResult.Errors.Num() > BaselineErrors)
+		{
+			if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+			{
+				if (System->HasActiveCompilations())
+				{
+					System->WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
+				}
+				System->KillAllActiveCompilations();
+			}
+
+			OutError = FGraphDslError::Make(
+				ErrorCodes::CompileFailed,
+				EGraphDslErrorKind::ApplyFailed,
+				FString::Printf(TEXT("Niagara compilation failed with %d error(s) (baseline had %d); transaction rolled back: %s"),
+					CompileResult.Errors.Num(),
+					BaselineErrors,
+					*CompileResult.Errors[0]));
+			for (int32 Idx = 1; Idx < CompileResult.Errors.Num(); ++Idx)
+			{
+				OutError.Items.Add({ ErrorCodes::CompileFailed, CompileResult.Errors[Idx], FString(), 0 });
+			}
+			return false;
+		}
+
+		return true;
+	}
+
+	void FNiagaraDslDomain::OnEndMutation(UObject* Asset, const FString& Scope, bool bSuccess, FNiagaraDslMutationScratch* Scratch)
+	{
+		if (!Asset)
+		{
+			return;
+		}
+		if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
+		{
+			const bool bEmitterListChanged = Scratch ? Scratch->bEmitterListChanged : true;
+			if (bSuccess)
+			{
+				Bridge::SyncOpenEditorViewModel(System, bEmitterListChanged);
+			}
+			else
+			{
+				if (System->HasActiveCompilations())
+				{
+					System->WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
+				}
+				System->KillAllActiveCompilations();
+				Bridge::SyncOpenEditorViewModel(System, /*bEmitterListChanged=*/true);
+			}
+		}
+		else if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Asset))
+		{
+			if (bSuccess)
+			{
+				Bridge::SyncDependentEmittersFromParent(*Emitter);
+			}
+		}
+	}
+
+	bool FNiagaraDslDomain::GetNodeSchema(UObject* Asset, const FString& NodeType, FGraphDslNodeSchema& OutSchema, FGraphDslError& OutError) const
+	{
+		// 1. Try Renderer subclass.
+		if (UClass* RendererClass = Bridge::ResolveSubclassByName(NodeType, UNiagaraRendererProperties::StaticClass()))
+		{
+			return BuildClassSchema(RendererClass, OutSchema);
+		}
+
+		// 2. Try DataInterface subclass.
+		if (UClass* DIClass = Bridge::ResolveSubclassByName(NodeType, UNiagaraDataInterface::StaticClass()))
+		{
+			return BuildClassSchema(DIClass, OutSchema);
+		}
+
+		// 2B. Try Stateless Module subclass (UNiagaraStatelessModule_*, reflected without Engine Internal headers).
+		if (UClass* StatelessModuleBase = FindObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraStatelessModule")))
+		{
+			if (UClass* StatelessClass = Bridge::ResolveSubclassByName(NodeType, StatelessModuleBase))
+			{
+				return BuildClassSchema(StatelessClass, OutSchema);
+			}
+		}
+
+		// 3. Try Module UNiagaraScript.
+		UNiagaraScript* Script = nullptr;
+		FString ModErr;
+		if (Bridge::ResolveScriptAsset(NodeType, ENiagaraScriptUsage::Module, Script, ModErr) && Script)
+		{
+			FNiagaraExt_ModuleSchema ModSchema;
+			FNiagaraExternalEditContext Context;
+			UNiagaraExternalEditUtilities::GetModuleSchema(Script, ModSchema, Context);
+			if (Context.HasErrors())
+			{
+				OutError = FGraphDslError::Make(ErrorCodes::UnknownSchemaTarget, EGraphDslErrorKind::Internal, Context.Errors[0].ToString());
+				return false;
+			}
+
+			TArray<FDslForm> InDecls;
+			TArray<FString> DeterminingKeys;
+			TSet<FString> SeenNames;
+
+			// Include Static Switch inputs (omitted by UNiagaraExternalEditUtilities::GetModuleSchema).
+			if (const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script->GetLatestSource()))
+			{
+				if (const UNiagaraGraph* Graph = Source->NodeGraph)
+				{
+					for (const FNiagaraVariable& SwitchVar : Graph->FindStaticSwitchInputs())
+					{
+						const FString SwitchName = SwitchVar.GetName().ToString();
+						if (!SeenNames.Contains(SwitchName))
+						{
+							SeenNames.Add(SwitchName);
+							InDecls.Add(Schema::MakeDecl(SwitchName, BuildNiagaraInputTypeForm(SwitchVar.GetType())));
+							DeterminingKeys.Add(SwitchName);
+						}
+					}
+				}
+			}
+
+			for (const FNiagaraExt_StackInputSchema& InSchema : ModSchema.Inputs)
+			{
+				const FString Name = InSchema.Name.ToString();
+				if (SeenNames.Contains(Name))
+				{
+					continue;
+				}
+				SeenNames.Add(Name);
+				InDecls.Add(Schema::MakeDecl(Name, BuildNiagaraInputTypeForm(InSchema.Type)));
+				if (InSchema.Type.IsStatic())
+				{
+					DeterminingKeys.Add(Name);
+				}
+			}
+
+			OutSchema = Schema::MakeNodeSchema(Script->GetPathName(), MoveTemp(InDecls), {}, {}, MoveTemp(DeterminingKeys));
+			return true;
+		}
+
+		// 4. Try Dynamic Input UNiagaraScript.
+		FString DynErr;
+		if (Bridge::ResolveScriptAsset(NodeType, ENiagaraScriptUsage::DynamicInput, Script, DynErr) && Script)
+		{
+			FNiagaraExt_DynamicInputSchema DynSchema;
+			FNiagaraExternalEditContext Context;
+			UNiagaraExternalEditUtilities::GetDynamicInputSchema(Script, DynSchema, Context);
+			if (Context.HasErrors())
+			{
+				OutError = FGraphDslError::Make(ErrorCodes::UnknownSchemaTarget, EGraphDslErrorKind::Internal, Context.Errors[0].ToString());
+				return false;
+			}
+
+			TArray<FDslForm> InDecls;
+			TArray<FString> DeterminingKeys;
+			TSet<FString> SeenNames;
+
+			if (const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script->GetLatestSource()))
+			{
+				if (const UNiagaraGraph* Graph = Source->NodeGraph)
+				{
+					for (const FNiagaraVariable& SwitchVar : Graph->FindStaticSwitchInputs())
+					{
+						const FString SwitchName = SwitchVar.GetName().ToString();
+						if (!SeenNames.Contains(SwitchName))
+						{
+							SeenNames.Add(SwitchName);
+							InDecls.Add(Schema::MakeDecl(SwitchName, BuildNiagaraInputTypeForm(SwitchVar.GetType())));
+							DeterminingKeys.Add(SwitchName);
+						}
+					}
+				}
+			}
+
+			for (const FNiagaraExt_StackInputSchema& InSchema : DynSchema.Inputs)
+			{
+				const FString Name = InSchema.Name.ToString();
+				if (SeenNames.Contains(Name))
+				{
+					continue;
+				}
+				SeenNames.Add(Name);
+				InDecls.Add(Schema::MakeDecl(Name, BuildNiagaraInputTypeForm(InSchema.Type)));
+				if (InSchema.Type.IsStatic())
+				{
+					DeterminingKeys.Add(Name);
+				}
+			}
+
+			OutSchema = Schema::MakeNodeSchema(Script->GetPathName(), MoveTemp(InDecls), {}, {}, MoveTemp(DeterminingKeys));
+			return true;
+		}
+
+		OutError = FGraphDslError::Make(
+			ErrorCodes::UnknownSchemaTarget,
+			EGraphDslErrorKind::BadArgs,
+			FString::Printf(TEXT("Could not resolve '%s' as a Niagara Module, Dynamic Input, Renderer class, or DataInterface class. (%s)"),
+				*NodeType, *ModErr));
+		return false;
+	}
+}

@@ -1,0 +1,868 @@
+#include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+
+#include "GraphDsl/GraphDslService.h"
+#include "GraphDsl/GraphDslVocabulary.h"
+#include "NiagaraDslDomain.h"
+#include "NiagaraDslNiagaraBridge.h"
+#include "NiagaraDslToolset.h"
+#include "NiagaraEmitter.h"
+#include "NiagaraEmitterHandle.h"
+#include "NiagaraNodeFunctionCall.h"
+#include "NiagaraSimulationStageBase.h"
+#include "NiagaraSystem.h"
+#include "ViewModels/Stack/NiagaraStackModuleItem.h"
+#include "ViewModels/Stack/NiagaraStackScriptItemGroup.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+namespace UE::GraphDsl::NiagaraDsl::Tests
+{
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslVocabularyTest,
+		"NiagaraDsl.VocabularyAndDocs",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslVocabularyTest::RunTest(const FString& Parameters)
+	{
+		FString VocabError;
+		const bool bValid = ValidateDomainVocabulary(FNiagaraDslDomain::Get().GetInfo(), VocabError);
+		TestTrue(FString::Printf(TEXT("Domain vocabulary must be valid: %s"), *VocabError), bValid);
+
+		const FString Docs = UNiagaraDslToolset::Docs();
+		TestTrue(TEXT("Docs must include common grammar"), Docs.Contains(TEXT("# Graph DSL: common grammar")));
+		TestTrue(TEXT("Docs must include Niagara dialect"), Docs.Contains(TEXT("NIAGARA DIALECT")));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslRoundTripAndRollbackTest,
+		"NiagaraDsl.RoundTripAndRollback",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslRoundTripAndRollbackTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Short);
+		const FString AssetName = FString::Printf(TEXT("NS_AutoTest_%s"), *Suffix);
+		const FString AssetPath = UNiagaraDslToolset::CreateSystem(AssetName, TEXT("/Game/Tests"));
+		TestFalse(TEXT("CreateSystem must return a non-empty asset path"), AssetPath.IsEmpty());
+		if (AssetPath.IsEmpty())
+		{
+			return false;
+		}
+
+		// 1. Author a complete Niagara system from scratch (user-vars, dynamic input, link, HLSL, curve, color-curve, renderer binding).
+		const FString InitialDsl = TEXT(R"NDSL(
+(system `$system`
+  (settings :`WarmupTime` 0.25)
+  (user-vars
+    (var `User.Speed` :type "Float" :default 180.0)
+    (var `User.CoreColor` :type "LinearColor" :default [1.0 0.45 0.1 1.0]))
+)
+(emitter `Motes`
+  (settings :`bDeterminism` true :`RandomSeed` 7)
+  (stage `EmitterUpdate`
+    (module `EmitterState`
+      :`Life Cycle Mode` "Self"
+      :`Loop Behavior` "Infinite")
+    (module `SpawnRate`
+      :`SpawnRate` 35.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle`
+      :`Lifetime Mode` "Direct Set"
+      :`Lifetime` (dynamic `UniformRangedFloat` :`Minimum` 0.8 :`Maximum` 1.8)
+      :`Color Mode` "Direct Set"
+      :`Color` (link `User.CoreColor`)
+      :`Sprite Size Mode` "Non-Uniform"
+      :`Sprite Size` [10.0 10.0])
+    (module `AddVelocityInCone`
+      :`Cone Angle` 25.0
+      :`Velocity Strength` (link `User.Speed`)))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `GravityForce` :`Gravity` [0.0 0.0 -350.0])
+    (module `Drag` :`Drag` (hlsl "lerp(0.1, 1.5, Particles.NormalizedAge)"))
+    (module `ScaleSpriteSize`
+      :`Uniform Curve Sprite Scale` (curve :interp "Cubic" (0.0 0.2) (0.3 1.0) (1.0 0.0)))
+    (module `Color`
+      :script "/Niagara/Modules/Update/Color/Color.Color"
+      :`Color` (dynamic `ColorFromCurve`
+        :`ColorCurve` (color-curve :interp "Linear" (0.0 [1.0 0.9 0.4 1.0]) (1.0 [1.0 0.1 0.0 0.0]))))
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Alignment` "VelocityAligned"
+    :`FacingMode` "FaceCamera"
+    :`ColorBinding` `Particles.Color`))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> InitialWrite =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, InitialDsl, TEXT(""));
+		if (InitialWrite.HasError())
+		{
+			AddError(FString::Printf(TEXT("Initial Write failed:\n%s"), *InitialWrite.GetError().FormatForModel()));
+			// Print schemas of the modules used so exact UE 5.9 pin names are visible in log.
+			for (const TCHAR* ModName : { TEXT("EmitterState"), TEXT("SpawnRate"), TEXT("InitializeParticle"), TEXT("AddVelocityInCone"), TEXT("GravityForce"), TEXT("Drag"), TEXT("ScaleSpriteSize"), TEXT("ScaleColor"), TEXT("FloatFromCurve"), TEXT("ColorFromCurve") })
+			{
+				TValueOrError<FString, FGraphDslError> S = FGraphDslService::Get().NodeSchema(FNiagaraDslDomain::Get(), AssetPath, ModName);
+				UE_LOG(LogNiagaraDsl, Display, TEXT("SCHEMA [%s]:\n%s"), ModName, S.HasValue() ? *S.GetValue() : *S.GetError().FormatForModel());
+			}
+			return false;
+		}
+
+		// 2. Canonical Read -> Re-Write byte-idempotent round-trip check.
+		FGraphDslReadResult Read1 = UNiagaraDslToolset::Read(AssetPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("CANONICAL READ1:\n%s"), *Read1.Dsl);
+		TestFalse(TEXT("Read1 DSL must be non-empty"), Read1.Dsl.IsEmpty());
+		TestTrue(TEXT("Read1 must contain User.Speed"), Read1.Dsl.Contains(TEXT("`User.Speed`")));
+		TestTrue(TEXT("Read1 must contain (curve"), Read1.Dsl.Contains(TEXT("(curve")));
+		TestTrue(TEXT("Read1 must contain (color-curve"), Read1.Dsl.Contains(TEXT("(color-curve")));
+		TestTrue(TEXT("Read1 must contain (hlsl"), Read1.Dsl.Contains(TEXT("(hlsl")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> IdempotentRes =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, Read1.Dsl, TEXT(""));
+		if (IdempotentRes.HasError())
+		{
+			AddError(FString::Printf(TEXT("Idempotent Write failed:\n%s"), *IdempotentRes.GetError().FormatForModel()));
+			return false;
+		}
+		if (!IdempotentRes.GetValue().bDslMatchesInput)
+		{
+			UE_LOG(LogNiagaraDsl, Warning, TEXT("IDEMPOTENCY DIFF:\n--- READ1 ---\n%s\n--- READ2 ---\n%s"),
+				*Read1.Dsl, *IdempotentRes.GetValue().Dsl);
+		}
+		TestTrue(TEXT("Re-writing canonical Read1 DSL must be byte-idempotent (bDslMatchesInput == true)"), IdempotentRes.GetValue().bDslMatchesInput);
+
+		// 3. Targeted Edit using Revision token.
+		FGraphDslTextReplacement Rep;
+		Rep.OldString = TEXT(":`SpawnRate` 35.0");
+		Rep.NewString = TEXT(":`SpawnRate` 80.0");
+		FGraphDslWriteResult EditRes = UNiagaraDslToolset::Edit(AssetPath, { Rep }, IdempotentRes.GetValue().Revision, TEXT(""));
+		TestFalse(TEXT("Targeted Edit must return a fresh revision"), EditRes.Revision.IsEmpty());
+
+		FGraphDslReadResult ReadAfterEdit = UNiagaraDslToolset::Read(AssetPath, TEXT(""));
+		TestTrue(TEXT("Read after Edit must reflect SpawnRate 80.0"), ReadAfterEdit.Dsl.Contains(TEXT(":`SpawnRate` 80.0")));
+
+		// 4. Explicit synchronous Compile check.
+		FNiagaraDslCompileResult CompileRes = UNiagaraDslToolset::Compile(AssetPath, /*bWaitForGPUShaders=*/true, /*bForce=*/false);
+		TestTrue(TEXT("Compiled system must succeed with zero errors"), CompileRes.bSuccess);
+
+		// 5. Rollback test: submit an invalid Edit (unknown module name) and verify byte-identical restoration.
+		FGraphDslTextReplacement BadRep;
+		BadRep.OldString = TEXT("(module `ParticleState`)");
+		BadRep.NewString = TEXT("(module `TotallyNonExistentModuleXYZ`)");
+		TValueOrError<FGraphDslResult, FGraphDslError> BadEdit =
+			FGraphDslService::Get().Edit(FNiagaraDslDomain::Get(), AssetPath, { { BadRep.OldString, BadRep.NewString, false } }, ReadAfterEdit.Revision, TEXT(""));
+		TestTrue(TEXT("Invalid module Edit must fail"), BadEdit.HasError());
+
+		FGraphDslReadResult ReadAfterRollback = UNiagaraDslToolset::Read(AssetPath, TEXT(""));
+		TestEqual(TEXT("Rollback must restore asset byte-for-byte"), ReadAfterRollback.Dsl, ReadAfterEdit.Dsl);
+
+		// 6. Reserved emitter name test ("System" must be rejected for new emitters).
+		const FString BadEmitterDsl = ReadAfterRollback.Dsl + TEXT("\n(emitter `System`)");
+		TValueOrError<FGraphDslResult, FGraphDslError> ReservedRes =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, BadEmitterDsl, TEXT(""));
+		TestTrue(TEXT("Creating new emitter named reserved 'System' must fail"), ReservedRes.HasError());
+
+		// 7. Schema & Diff verification.
+		const FString SpriteSchema = UNiagaraDslToolset::Schema(AssetPath, TEXT("NiagaraSpriteRendererProperties"));
+		TestTrue(TEXT("Renderer Schema must return (node ...) form"), SpriteSchema.Contains(TEXT("(node `NiagaraSpriteRendererProperties`")));
+
+		const FString ModSchema = UNiagaraDslToolset::Schema(AssetPath, TEXT("SpawnRate"));
+		TestTrue(TEXT("Module Schema must return (node ...) form"), ModSchema.Contains(TEXT("(node ")));
+
+		const FString SelfDiff = UNiagaraDslToolset::Diff(AssetPath, AssetPath);
+		TestTrue(TEXT("Diff of asset against itself must be empty"), SelfDiff.IsEmpty());
+
+		// 8. Scoped Read/Edit, SetParameters module, Emitter addition & :!delete tombstone, and cross-asset Diff.
+		FGraphDslReadResult ScopedRead = UNiagaraDslToolset::Read(AssetPath, TEXT("emitter/Motes"));
+		TestTrue(TEXT("Scoped Read must start with (emitter `Motes`"), ScopedRead.Dsl.StartsWith(TEXT("(emitter `Motes`")));
+
+		const FString SecondEmitterDsl = TEXT(R"NDSL(
+(emitter `ExtraSparks`
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 12.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 16.0)
+    (set-params
+      (set `Particles.CustomHeat` :type "Float" :value 2.5)))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties"))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> AddEmitterRes =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, SecondEmitterDsl, TEXT(""));
+		if (AddEmitterRes.HasError())
+		{
+			AddError(FString::Printf(TEXT("Adding second emitter with set-params failed:\n%s"), *AddEmitterRes.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Upsert must keep Motes while adding ExtraSparks"), AddEmitterRes.GetValue().Dsl.Contains(TEXT("(emitter `Motes`")) && AddEmitterRes.GetValue().Dsl.Contains(TEXT("(emitter `ExtraSparks`")));
+		TestTrue(TEXT("ExtraSparks must preserve set-params Particles.CustomHeat"), AddEmitterRes.GetValue().Dsl.Contains(TEXT("`Particles.CustomHeat`")));
+
+		// Delete ExtraSparks via explicit :!delete tombstone.
+		TValueOrError<FGraphDslResult, FGraphDslError> DeleteEmitterRes =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, TEXT("(emitter `ExtraSparks` :!delete)"), TEXT(""));
+		if (DeleteEmitterRes.HasError())
+		{
+			AddError(FString::Printf(TEXT("Deleting emitter via tombstone failed:\n%s"), *DeleteEmitterRes.GetError().FormatForModel()));
+			return false;
+		}
+		TestFalse(TEXT("Deleted ExtraSparks must no longer appear"), DeleteEmitterRes.GetValue().Dsl.Contains(TEXT("(emitter `ExtraSparks`")));
+		TestTrue(TEXT("Surviving Motes emitter must remain intact"), DeleteEmitterRes.GetValue().Dsl.Contains(TEXT("(emitter `Motes`")));
+
+		// Diff between two distinct systems must produce non-empty unified +/- output.
+		const FString EmptyAssetPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_AutoEmpty_%s"), *Suffix), TEXT("/Game/Tests"));
+		const FString CrossDiff = UNiagaraDslToolset::Diff(EmptyAssetPath, AssetPath);
+		TestTrue(TEXT("Cross-asset Diff must contain added '+' lines"), CrossDiff.Contains(TEXT("+ (emitter `Motes`")));
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase2Test,
+		"NiagaraDsl.Phase2_ReorderUserVarsEventsSimStages",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase2Test::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
+		const FString AssetPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase2_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem must return non-empty path"), AssetPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		// 1. Author full-type UserVars (Material, StaticMesh, Position, Curve DI, NDC DI),
+		//    cross-emitter forward-referenced EventHandler (Burst listens to Rocket's DeathEvent),
+		//    and a GPU emitter with 2 SimulationStages.
+		const FString Phase2Dsl = TEXT(R"NDSL(
+(system `$system`
+  (user-vars
+    (var `User.Mat` :type "MaterialInterface" :default (object "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+    (var `User.Mesh` :type "StaticMesh" :default (object "/Engine/BasicShapes/Cube.Cube"))
+    (var `User.Anchor` :type "Position" :default [10.0 20.0 30.0])
+    (var `User.CurveDI` :type "NiagaraDataInterfaceCurve" :default (curve :interp "Cubic" (0.0 0.5) (1.0 2.0)))
+    (var `User.DataChannel` :type "NiagaraDataInterfaceDataChannelRead" :default (di)))
+)
+(emitter `Burst`
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self"))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle`
+      :`Lifetime Mode` "Direct Set"
+      :`Lifetime` 1.0
+      :`Sprite Size Mode` "Uniform"
+      :`Uniform Sprite Size` 12.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `GravityForce` :`Gravity` [0.0 0.0 -300.0])
+    (module `Drag` :`Drag` 1.5)
+    (module `SolveForcesAndVelocity`))
+  (event-handler `EventHandler_0`
+    :source-emitter `Rocket`
+    :source-event `DeathEvent`
+    :execution-mode "SpawnedParticles"
+    :spawn-number 12
+    :max-events 64
+    (module `ReceiveDeathEvent` :script "/Niagara/Modules/Events/ReceiveDeathEvent.ReceiveDeathEvent")
+    (module `AddVelocityInCone` :`Cone Angle` 180.0 :`Velocity Strength` 150.0))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+
+(emitter `Rocket`
+  (settings :`bRequiresPersistentIDs` true)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 2.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle`
+      :`Lifetime Mode` "Direct Set"
+      :`Lifetime` 1.2
+      :`Sprite Size Mode` "Uniform"
+      :`Uniform Sprite Size` 18.0)
+    (module `AddVelocityInCone` :`Cone Angle` 10.0 :`Velocity Strength` 400.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `GenerateDeathEvent` :script "/Niagara/Modules/Events/GenerateDeathEvent.GenerateDeathEvent")
+    (module `GravityForce` :`Gravity` [0.0 0.0 -180.0])
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+
+(emitter `GpuSimStages`
+  (settings
+    :`SimTarget` "GPUComputeSim"
+    :`CalculateBoundsMode` "Fixed")
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 40.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.5))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SolveForcesAndVelocity`))
+  (sim-stage `StageAlpha`
+    :`IterationSource` "Particles"
+    :`NumIterations` 2
+    (module `Drag` :`Drag` 0.5))
+  (sim-stage `StageBeta`
+    :`IterationSource` "DirectSet"
+    :`DirectDispatchType` "OneD"
+    :`ElementCountX` 32
+    (set-params
+      (set `Transient.ScratchVal` :type "Float" :value 1.0)))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> Write1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, Phase2Dsl, TEXT(""));
+		if (Write1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 2 Write1 failed:\n%s"), *Write1.GetError().FormatForModel()));
+			return false;
+		}
+
+		// 2. Verify canonical byte-idempotent round-trip for UserVars + Events + SimStages!
+		FGraphDslReadResult Read1 = UNiagaraDslToolset::Read(AssetPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE2 CANONICAL READ:\n%s"), *Read1.Dsl);
+
+		TestTrue(TEXT("Read1 must preserve MaterialInterface user var"), Read1.Dsl.Contains(TEXT("User.Mat")) && Read1.Dsl.Contains(TEXT("DefaultSpriteMaterial")));
+		TestTrue(TEXT("Read1 must preserve StaticMesh user var"), Read1.Dsl.Contains(TEXT("User.Mesh")) && Read1.Dsl.Contains(TEXT("BasicShapes/Cube")));
+		TestTrue(TEXT("Read1 must preserve Curve DI user var"), Read1.Dsl.Contains(TEXT("User.CurveDI")) && Read1.Dsl.Contains(TEXT("(curve :interp \"Cubic\"")));
+		TestTrue(TEXT("Read1 must preserve DataChannelRead DI user var"), Read1.Dsl.Contains(TEXT("User.DataChannel")) && Read1.Dsl.Contains(TEXT("NiagaraDataInterfaceDataChannelRead")));
+		TestTrue(TEXT("Read1 must preserve EventHandler with source-emitter Rocket"), Read1.Dsl.Contains(TEXT("(event-handler `EventHandler_0`")) && Read1.Dsl.Contains(TEXT(":source-emitter `Rocket`")));
+		TestTrue(TEXT("Read1 must preserve SimStages StageAlpha and StageBeta"), Read1.Dsl.Contains(TEXT("(sim-stage `StageAlpha`")) && Read1.Dsl.Contains(TEXT("(sim-stage `StageBeta`")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> Write2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, Read1.Dsl, TEXT(""));
+		if (Write2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 2 round-trip Write2 failed:\n%s"), *Write2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Phase 2 canonical Read->Write must be byte-idempotent"), Write2.GetValue().bDslMatchesInput);
+
+		// 3. Test IN-PLACE module reordering (preserving exact NodeGuids of GravityForce & Drag)!
+		UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, *AssetPath);
+		if (!TestNotNull(TEXT("System must load"), System)) return false;
+
+		FGuid GravityGuidBefore, DragGuidBefore;
+		{
+			Bridge::FScopedNiagaraEditSession Session(*System);
+			TSharedPtr<FNiagaraEmitterHandleViewModel> BurstVM = Session.FindEmitterHandleViewModel(FName(TEXT("Burst")));
+			UNiagaraStackScriptItemGroup* UpdateGroup = Session.FindScriptGroup(BurstVM, ENiagaraScriptUsage::ParticleUpdateScript);
+			if (!TestNotNull(TEXT("Burst ParticleUpdate group must exist"), UpdateGroup)) return false;
+			TArray<UNiagaraStackModuleItem*> Mods;
+			Bridge::GetOrderedModuleItems(*UpdateGroup, Mods);
+			for (UNiagaraStackModuleItem* M : Mods)
+			{
+				const FString N = M->GetModuleNode().GetFunctionName();
+				if (N == TEXT("GravityForce")) GravityGuidBefore = M->GetModuleNode().NodeGuid;
+				if (N == TEXT("Drag")) DragGuidBefore = M->GetModuleNode().NodeGuid;
+			}
+		}
+		TestTrue(TEXT("Captured pre-reorder GUIDs"), GravityGuidBefore.IsValid() && DragGuidBefore.IsValid());
+
+		// Swap GravityForce and Drag in Burst's ParticleUpdate via Edit.
+		const FString GravityLine = TEXT("    (module `GravityForce` :script \"/Niagara/Modules/Update/Forces/GravityForce.GravityForce\" :`Gravity` [0.0 0.0 -300.0])");
+		const FString DragLine = TEXT("    (module `Drag` :script \"/Niagara/Modules/Update/Forces/Drag.Drag\" :`Use Linear Drag` true :`Drag` 1.5)");
+		FDslTextEdit SwapModules;
+		SwapModules.OldString = GravityLine + TEXT("\n") + DragLine;
+		SwapModules.NewString = DragLine + TEXT("\n") + GravityLine;
+
+		TValueOrError<FGraphDslResult, FGraphDslError> SwapRes = FGraphDslService::Get().Edit(
+			FNiagaraDslDomain::Get(), AssetPath, { SwapModules }, Write2.GetValue().Revision, TEXT(""));
+		if (SwapRes.HasError())
+		{
+			AddError(FString::Printf(TEXT("Module reorder Edit failed:\n%s"), *SwapRes.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGuid GravityGuidAfter, DragGuidAfter;
+		int32 DragIdxAfter = INDEX_NONE, GravityIdxAfter = INDEX_NONE;
+		{
+			Bridge::FScopedNiagaraEditSession Session(*System);
+			TSharedPtr<FNiagaraEmitterHandleViewModel> BurstVM = Session.FindEmitterHandleViewModel(FName(TEXT("Burst")));
+			UNiagaraStackScriptItemGroup* UpdateGroup = Session.FindScriptGroup(BurstVM, ENiagaraScriptUsage::ParticleUpdateScript);
+			TArray<UNiagaraStackModuleItem*> Mods;
+			Bridge::GetOrderedModuleItems(*UpdateGroup, Mods);
+			for (int32 i = 0; i < Mods.Num(); ++i)
+			{
+				const FString N = Mods[i]->GetModuleNode().GetFunctionName();
+				if (N == TEXT("GravityForce")) { GravityGuidAfter = Mods[i]->GetModuleNode().NodeGuid; GravityIdxAfter = i; }
+				if (N == TEXT("Drag")) { DragGuidAfter = Mods[i]->GetModuleNode().NodeGuid; DragIdxAfter = i; }
+			}
+		}
+		TestTrue(TEXT("Drag must now precede GravityForce"), DragIdxAfter != INDEX_NONE && GravityIdxAfter != INDEX_NONE && DragIdxAfter < GravityIdxAfter);
+		TestEqual(TEXT("In-place reorder must preserve GravityForce NodeGuid"), GravityGuidAfter, GravityGuidBefore);
+		TestEqual(TEXT("In-place reorder must preserve Drag NodeGuid"), DragGuidAfter, DragGuidBefore);
+
+		// 4. Test SimulationStage reordering (StageBeta before StageAlpha) on GpuSimStages!
+		FGraphDslReadResult GpuRead = UNiagaraDslToolset::Read(AssetPath, TEXT("emitter/GpuSimStages"));
+		const int32 AlphaPos = GpuRead.Dsl.Find(TEXT("(sim-stage `StageAlpha`"));
+		const int32 BetaPos = GpuRead.Dsl.Find(TEXT("(sim-stage `StageBeta`"));
+		TestTrue(TEXT("StageAlpha initially precedes StageBeta"), AlphaPos != INDEX_NONE && BetaPos != INDEX_NONE && AlphaPos < BetaPos);
+
+		const FString SwappedGpuDsl = TEXT(R"NDSL(
+(emitter `GpuSimStages`
+  (settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 40.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.5))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SolveForcesAndVelocity`))
+  (sim-stage `StageBeta`
+    :`IterationSource` "DirectSet"
+    :`DirectDispatchType` "OneD"
+    :`ElementCountX` 32
+    (set-params
+      (set `Transient.ScratchVal` :type "Float" :value 1.0)))
+  (sim-stage `StageAlpha`
+    :`IterationSource` "Particles"
+    :`NumIterations` 2
+    (module `Drag` :`Drag` 0.5))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> SwapSimRes =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, SwappedGpuDsl, TEXT("emitter/GpuSimStages"));
+		if (SwapSimRes.HasError())
+		{
+			AddError(FString::Printf(TEXT("SimStage reorder Write failed:\n%s"), *SwapSimRes.GetError().FormatForModel()));
+			return false;
+		}
+		const int32 BetaPosAfter = SwapSimRes.GetValue().Dsl.Find(TEXT("(sim-stage `StageBeta`"));
+		const int32 AlphaPosAfter = SwapSimRes.GetValue().Dsl.Find(TEXT("(sim-stage `StageAlpha`"));
+		TestTrue(TEXT("StageBeta must now precede StageAlpha"), BetaPosAfter != INDEX_NONE && AlphaPosAfter != INDEX_NONE && BetaPosAfter < AlphaPosAfter);
+
+		// 5. Full compile check (VM + GPU shaders)!
+		FNiagaraDslCompileResult CompRes = UNiagaraDslToolset::Compile(AssetPath, /*bWaitForGPUShaders=*/false, /*bForce=*/true);
+		if (!CompRes.bSuccess)
+		{
+			AddError(FString::Printf(TEXT("Phase 2 system compile failed: %s"), *FString::Join(CompRes.Errors, TEXT("; "))));
+			return false;
+		}
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase3Test,
+		"NiagaraDsl.Phase3_ScratchPadAndCustomHlsl",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase3Test::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
+		const FString AssetPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase3_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem must return non-empty path"), AssetPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		// 1. Author a custom Scratch Pad Module with multi-line CustomHlsl + a second helper Scratch Pad,
+		//    and mount SpiralForce directly in an emitter in the very same Write!
+		const FString ScratchPadDsl = TEXT(R"NDSL(
+(system `$system`)
+
+(scratch-pad `SpiralForce`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1`
+    (pin `Particles.Position` :type "Position")
+    (pin `Particles.Velocity` :type "Vector")
+    (pin `Module.SwirlStrength` :type "Float" :default 140.0)
+    (pin `Module.LiftForce` :type "Float" :default 80.0)))
+  (bind `hlsl_1` (`CustomHlsl`
+    :title "ComputeSpiral"
+    :code "float3 radial = float3(-Pos.y, Pos.x, 0.0);\nfloat len = max(length(radial), 0.001);\nOutVel = Vel + (radial / len) * Strength + float3(0.0, 0.0, Lift);"
+    (pin `Pos` :dir "in" :type "Position" :value `get_1.Particles.Position`)
+    (pin `Vel` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`)
+    (pin `Strength` :dir "in" :type "Float" :value `get_1.Module.SwirlStrength`)
+    (pin `Lift` :dir "in" :type "Float" :value `get_1.Module.LiftForce`)
+    (pin `OutVel` :dir "out" :type "Vector")))
+  (bind `set_1` (`MapSet` :in `in_1`
+    (pin `Particles.Velocity` :type "Vector" :value `hlsl_1.OutVel`)))
+  (bind `out_1` (`Output`
+    (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(scratch-pad `TempHelper`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `out_1` (`Output`
+    (pin `Out` :type "ParameterMap" :value `in_1`))))
+
+(emitter `Vortex`
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 45.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 2.0 :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 12.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SpiralForce` :script "scratch-pad/SpiralForce" :`SwirlStrength` 220.0)
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> Write1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, ScratchPadDsl, TEXT(""));
+		if (Write1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 3 ScratchPad Write1 failed:\n%s"), *Write1.GetError().FormatForModel()));
+			return false;
+		}
+
+		// 2. Verify canonical read & byte-idempotent round-trip!
+		FGraphDslReadResult Read1 = UNiagaraDslToolset::Read(AssetPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE3 CANONICAL READ:\n%s"), *Read1.Dsl);
+
+		TestTrue(TEXT("Read1 must include scratch-pad SpiralForce"), Read1.Dsl.Contains(TEXT("(scratch-pad `SpiralForce`")));
+		TestTrue(TEXT("Read1 must preserve CustomHlsl code"), Read1.Dsl.Contains(TEXT("float3 radial = float3(-Pos.y, Pos.x, 0.0);")));
+		TestTrue(TEXT("Emitter module must reference scratch-pad/SpiralForce"), Read1.Dsl.Contains(TEXT(":script \"scratch-pad/SpiralForce\"")));
+		TestTrue(TEXT("Emitter module must keep SwirlStrength override 220.0"), Read1.Dsl.Contains(TEXT(":`SwirlStrength` 220.0")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> Write2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, Read1.Dsl, TEXT(""));
+		if (Write2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 3 round-trip Write2 failed:\n%s"), *Write2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Phase 3 ScratchPad Read->Write must be byte-idempotent"), Write2.GetValue().bDslMatchesInput);
+
+		// 3. Scoped Read & Edit of ScratchPad + atomic rollback on broken HLSL syntax!
+		FGraphDslReadResult ScopedSP = UNiagaraDslToolset::Read(AssetPath, TEXT("scratch-pad/SpiralForce"));
+		TestTrue(TEXT("Scoped Read must start with (scratch-pad `SpiralForce`"), ScopedSP.Dsl.StartsWith(TEXT("(scratch-pad `SpiralForce`")));
+
+		FDslTextEdit BrokenHlslEdit;
+		BrokenHlslEdit.OldString = TEXT("OutVel = Vel + (radial / len) * Strength + float3(0.0, 0.0, Lift);");
+		BrokenHlslEdit.NewString = FString::Printf(TEXT("OutVel = UNDEFINED_BROKEN_%s + ;"), *Suffix);
+
+		AddExpectedError(TEXT("syntax error, unexpected"), EAutomationExpectedErrorFlags::Contains, 0);
+		TValueOrError<FGraphDslResult, FGraphDslError> BrokenRes = FGraphDslService::Get().Edit(
+			FNiagaraDslDomain::Get(), AssetPath, { BrokenHlslEdit }, ScopedSP.Revision, TEXT("scratch-pad/SpiralForce"));
+		TestTrue(TEXT("Broken HLSL inside CustomHlsl must fail compile gate and roll back"), BrokenRes.HasError());
+
+		FGraphDslReadResult AfterRollback = UNiagaraDslToolset::Read(AssetPath, TEXT("scratch-pad/SpiralForce"));
+		TestEqual(TEXT("ScratchPad rollback must restore exact code byte-for-byte"), AfterRollback.Dsl, ScopedSP.Dsl);
+
+		// 4. Delete TempHelper via tombstone `(scratch-pad `TempHelper` :!delete)`.
+		TValueOrError<FGraphDslResult, FGraphDslError> DelRes =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, TEXT("(scratch-pad `TempHelper` :!delete)"), TEXT(""));
+		if (DelRes.HasError())
+		{
+			AddError(FString::Printf(TEXT("ScratchPad tombstone delete failed:\n%s"), *DelRes.GetError().FormatForModel()));
+			return false;
+		}
+		TestFalse(TEXT("Deleted TempHelper must disappear"), DelRes.GetValue().Dsl.Contains(TEXT("(scratch-pad `TempHelper`")));
+		TestTrue(TEXT("SpiralForce must remain intact"), DelRes.GetValue().Dsl.Contains(TEXT("(scratch-pad `SpiralForce`")));
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase4StatelessTest,
+		"NiagaraDsl.Phase4_StatelessLightweightEmitter",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase4StatelessTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
+		const FString AssetPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase4_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem must return non-empty path"), AssetPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString StatelessDsl = TEXT(R"NDSL(
+(system `$system`)
+
+(emitter `FastMotes` :mode "Stateless"
+  (settings :`bDeterministic` true :`RandomSeed` 77)
+  (spawn-info `Spawn_0`
+    :`Type` "Rate"
+    :`Rate` (dist :mode "UniformConstant" :values [90.0]))
+  (module `NiagaraStatelessModule_InitializeParticle`
+    :`LifetimeDistribution` (dist :mode "UniformRange" :values [0.8 1.6])
+    :`ColorDistribution` (dist :mode "NonUniformConstant" :values [3.0 2.0 0.4 1.0])
+    :`SpriteSizeDistribution` (dist :mode "UniformConstant" :values [14.0]))
+  (module `NiagaraStatelessModule_GravityForce`
+    :`GravityDistribution` (dist :mode "NonUniformConstant" :values [0.0 0.0 -350.0]))
+  (module `NiagaraStatelessModule_ScaleSpriteSize`
+    :`ScaleDistribution` (dist :mode "UniformCurve"
+      :curve (curve :interp "Cubic" (0.0 0.3) (0.3 1.2) (1.0 0.0))))
+  (module `NiagaraStatelessModule_ScaleColor`
+    :`ScaleDistribution` (dist :mode "ColorGradient"
+      :color-curve (color-curve (0.0 [1.0 1.0 1.0 1.0]) (1.0 [1.0 0.2 0.0 0.0]))))
+  (module `NiagaraStatelessModule_SolveVelocitiesAndForces`)
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"
+    :`Alignment` "VelocityAligned"))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> Write1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, StatelessDsl, TEXT(""));
+		if (Write1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 4 Stateless Write1 failed:\n%s"), *Write1.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGraphDslReadResult Read1 = UNiagaraDslToolset::Read(AssetPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE4 STATELESS CANONICAL READ:\n%s"), *Read1.Dsl);
+
+		TestTrue(TEXT("Stateless Read must emit :mode \"Stateless\""), Read1.Dsl.Contains(TEXT(":mode \"Stateless\"")));
+		TestTrue(TEXT("Stateless Read must include spawn-info"), Read1.Dsl.Contains(TEXT("(spawn-info `Spawn_0`")));
+		TestTrue(TEXT("Stateless Read must include ScaleSpriteSize curve"), Read1.Dsl.Contains(TEXT("NiagaraStatelessModule_ScaleSpriteSize")));
+		TestTrue(TEXT("Stateless Read must include ScaleColor ColorGradient"), Read1.Dsl.Contains(TEXT(":mode \"ColorGradient\"")));
+
+		// Verify Schema() resolves UNiagaraStatelessModule_* subclasses without Internal headers!
+		const FString StatelessSchema = UNiagaraDslToolset::Schema(AssetPath, TEXT("NiagaraStatelessModule_InitializeParticle"));
+		TestTrue(TEXT("Schema must resolve NiagaraStatelessModule_InitializeParticle"), StatelessSchema.Contains(TEXT("LifetimeDistribution")));
+
+		// Byte-idempotent canonical round-trip!
+		TValueOrError<FGraphDslResult, FGraphDslError> Write2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, Read1.Dsl, TEXT(""));
+		if (Write2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 4 round-trip Write2 failed:\n%s"), *Write2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Phase 4 Stateless Read->Write must be byte-idempotent"), Write2.GetValue().bDslMatchesInput);
+
+		// Scoped Edit changing Rate 90 -> 150!
+		FGraphDslReadResult ScopedStateless = UNiagaraDslToolset::Read(AssetPath, TEXT("emitter/FastMotes"));
+		FDslTextEdit EditRate;
+		EditRate.OldString = TEXT(":values [90.0]");
+		EditRate.NewString = TEXT(":values [150.0]");
+		TValueOrError<FGraphDslResult, FGraphDslError> EditRes = FGraphDslService::Get().Edit(
+			FNiagaraDslDomain::Get(), AssetPath, { EditRate }, ScopedStateless.Revision, TEXT("emitter/FastMotes"));
+		if (EditRes.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 4 Stateless Edit failed:\n%s"), *EditRes.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult ReadAfterEdit = UNiagaraDslToolset::Read(AssetPath, TEXT("emitter/FastMotes"));
+		TestTrue(TEXT("Stateless Edit must update Rate to 150.0"), ReadAfterEdit.Dsl.Contains(TEXT(":values [150.0]")));
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase5Test,
+		"NiagaraDsl.Phase5_CommentsStaticSwitchStandaloneAndDiskSync",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase5Test::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
+
+		// 1. Standalone UNiagaraScript (Module) with StaticSwitch (Bool) + multi-line CustomHlsl + persistent ';' comments!
+		const FString ScriptName = FString::Printf(TEXT("NM_Boost_%s"), *Suffix);
+		const FString ScriptPath = UNiagaraDslToolset::CreateScript(ScriptName, TEXT("/Game/Tests"), TEXT("Module"));
+		if (!TestFalse(TEXT("CreateScript must return valid asset path"), ScriptPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString ScriptDsl = FString::Printf(TEXT(R"NDSL(
+; Standalone reusable velocity boost module with StaticSwitch
+(script `%s` :usage "Module" :library-visibility "Library" :category "Custom" :description "Applies optional upward boost."
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1`
+    (pin `Particles.Velocity` :type "Vector")
+    (pin `Module.BoostZ` :type "Float" :default 120.0)))
+  ; Compute boosted velocity vector in HLSL
+  (bind `hlsl_1` (`CustomHlsl`
+    :title "ApplyBoost"
+    :code "OutVel = Vel + float3(0.0, 0.0, Boost);"
+    (pin `Vel` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`)
+    (pin `Boost` :dir "in" :type "Float" :value `get_1.Module.BoostZ`)
+    (pin `OutVel` :dir "out" :type "Vector")))
+  ; Compile-time toggle between boosted velocity and original velocity
+  (bind `sw_1` (`StaticSwitch`
+    :name `EnableBoost`
+    :type "Bool"
+    :default true
+    (pin `SelectedVel` :type "Vector" :`true` `hlsl_1.OutVel` :`false` `get_1.Particles.Velocity`)))
+  (bind `set_1` (`MapSet` :in `in_1`
+    (pin `Particles.Velocity` :type "Vector" :value `sw_1.SelectedVel`)))
+  (bind `out_1` (`Output`
+    (pin `Out` :type "ParameterMap" :value `set_1`))))
+)NDSL"), *ScriptName);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> ScriptW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), ScriptPath, ScriptDsl, TEXT(""));
+		if (ScriptW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Standalone script Write1 failed:\n%s"), *ScriptW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult ScriptR1 = UNiagaraDslToolset::Read(ScriptPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE5 STANDALONE SCRIPT READ:\n%s"), *ScriptR1.Dsl);
+
+		TestTrue(TEXT("Standalone script must preserve top-level comment"), ScriptR1.Dsl.Contains(TEXT("; Standalone reusable velocity boost module with StaticSwitch")));
+		TestTrue(TEXT("Standalone script must preserve node comment"), ScriptR1.Dsl.Contains(TEXT("; Compile-time toggle between boosted velocity and original velocity")));
+		TestTrue(TEXT("Standalone script must preserve StaticSwitch"), ScriptR1.Dsl.Contains(TEXT("`StaticSwitch`")) && ScriptR1.Dsl.Contains(TEXT(":name `EnableBoost`")));
+		TestTrue(TEXT("Standalone script must preserve :library-visibility"), ScriptR1.Dsl.Contains(TEXT(":library-visibility \"Library\"")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> ScriptW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), ScriptPath, ScriptR1.Dsl, TEXT(""));
+		if (ScriptW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Standalone script round-trip Write2 failed:\n%s"), *ScriptW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Standalone script Read->Write must be byte-idempotent"), ScriptW2.GetValue().bDslMatchesInput);
+
+		// 2. Standalone UNiagaraEmitter mounting the standalone UNiagaraScript + persistent comments!
+		const FString EmitterName = FString::Printf(TEXT("NE_Base_%s"), *Suffix);
+		const FString EmitterPath = UNiagaraDslToolset::CreateEmitter(EmitterName, TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateEmitter must return valid asset path"), EmitterPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString EmitterDsl = FString::Printf(TEXT(R"NDSL(
+; Reusable standalone base emitter template
+(emitter `%s`
+  (settings :`bDeterminism` true :`RandomSeed` 11)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 30.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.5 :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 14.0))
+  ; Main physics & boost update loop
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    ; Mount our standalone StaticSwitch module
+    (module `%s` :script "%s" :`EnableBoost` true :`BoostZ` 200.0)
+    (module `SolveForcesAndVelocity`))
+  ; Default glowing sprite renderer
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL"), *EmitterName, *ScriptName, *ScriptPath);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> EmitW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), EmitterPath, EmitterDsl, TEXT(""));
+		if (EmitW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Standalone emitter Write1 failed:\n%s"), *EmitW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult EmitR1 = UNiagaraDslToolset::Read(EmitterPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE5 STANDALONE EMITTER READ:\n%s"), *EmitR1.Dsl);
+
+		TestTrue(TEXT("Standalone emitter must preserve emitter comment"), EmitR1.Dsl.Contains(TEXT("; Reusable standalone base emitter template")));
+		TestTrue(TEXT("Standalone emitter must preserve stage comment"), EmitR1.Dsl.Contains(TEXT("; Main physics & boost update loop")));
+		TestTrue(TEXT("Standalone emitter must preserve module comment"), EmitR1.Dsl.Contains(TEXT("; Mount our standalone StaticSwitch module")));
+		TestTrue(TEXT("Standalone emitter must preserve renderer comment"), EmitR1.Dsl.Contains(TEXT("; Default glowing sprite renderer")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> EmitW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), EmitterPath, EmitR1.Dsl, TEXT(""));
+		if (EmitW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Standalone emitter round-trip Write2 failed:\n%s"), *EmitW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Standalone emitter Read->Write must be byte-idempotent"), EmitW2.GetValue().bDslMatchesInput);
+
+		// 3. System inheriting the standalone UNiagaraEmitter via (inherits "...") + overriding SpawnRate + system comment!
+		const FString SysName = FString::Printf(TEXT("NS_Inherit_%s"), *Suffix);
+		const FString SysPath = UNiagaraDslToolset::CreateSystem(SysName, TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem must return valid asset path"), SysPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		// First create child emitter inheriting EmitterPath (initial pass creates inherited modules).
+		const FString ChildSysDsl = FString::Printf(TEXT(R"NDSL(
+; System composed from reusable standalone emitter template
+(system `$system`
+  (settings :`WarmupTime` 0.5))
+
+(emitter `BoostedChild`
+  (inherits "%s")
+  (settings :`bDeterminism` true :`RandomSeed` 11)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :inherited true :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :inherited true :`SpawnRate` 75.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :inherited true :`Lifetime` 1.5 :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 14.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState" :inherited true)
+    (module `%s` :script "%s" :inherited true :`BoostZ` 320.0)
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity" :inherited true))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :inherited true :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL"), *EmitterPath, *ScriptName, *ScriptPath);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> SysW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SysPath, ChildSysDsl, TEXT(""));
+		if (SysW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Inherited child system Write1 failed:\n%s"), *SysW1.GetError().FormatForModel()));
+			return false;
+		}
+		FGraphDslReadResult SysR1 = UNiagaraDslToolset::Read(SysPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE5 INHERITED SYSTEM READ:\n%s"), *SysR1.Dsl);
+
+		TestTrue(TEXT("Inherited system must preserve system comment"), SysR1.Dsl.Contains(TEXT("; System composed from reusable standalone emitter template")));
+		TestTrue(TEXT("Inherited child must preserve (inherits ...)"), SysR1.Dsl.Contains(TEXT("(inherits \"")) && SysR1.Dsl.Contains(*EmitterName));
+		TestTrue(TEXT("Inherited child must keep SpawnRate override 75.0"), SysR1.Dsl.Contains(TEXT(":`SpawnRate` 75.0")));
+		TestTrue(TEXT("Inherited child must mark modules :inherited true"), SysR1.Dsl.Contains(TEXT(":inherited true")));
+
+		// Comment-only Edit must NOT be skipped by baseline comparison or DiffPlanner!
+		FGraphDslTextReplacement CommentEdit;
+		CommentEdit.OldString = TEXT("; System composed from reusable standalone emitter template");
+		CommentEdit.NewString = TEXT("; Updated Git review comment on system");
+		FGraphDslWriteResult CommentEditRes = UNiagaraDslToolset::Edit(SysPath, { CommentEdit }, SysR1.Revision, TEXT(""));
+		TestFalse(TEXT("Comment-only Edit must return valid Revision"), CommentEditRes.Revision.IsEmpty());
+		FGraphDslReadResult SysAfterComment = UNiagaraDslToolset::Read(SysPath, TEXT(""));
+		TestTrue(TEXT("Comment-only Edit must persist updated comment"), SysAfterComment.Dsl.Contains(TEXT("; Updated Git review comment on system")));
+
+		// 4. Git .ndsl disk ExportToFile -> edit text on disk -> ImportFromFile(bCreateIfMissing=true)!
+		const FString ExportDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("TestDiskSync"), Suffix);
+		const FString ExportedScriptFile = UNiagaraDslToolset::ExportToFile(ScriptPath, FPaths::Combine(ExportDir, TEXT("Script.ndsl")));
+		const FString ExportedEmitterFile = UNiagaraDslToolset::ExportToFile(EmitterPath, FPaths::Combine(ExportDir, TEXT("Emitter.ndsl")));
+		TestFalse(TEXT("ExportToFile for script must succeed"), ExportedScriptFile.IsEmpty());
+		TestFalse(TEXT("ExportToFile for emitter must succeed"), ExportedEmitterFile.IsEmpty());
+
+		FString DiskEmitterText;
+		TestTrue(TEXT("Exported emitter .ndsl must be readable from disk"), FFileHelper::LoadFileToString(DiskEmitterText, *ExportedEmitterFile));
+		TestTrue(TEXT("Exported .ndsl must retain persistent comments"), DiskEmitterText.Contains(TEXT("; Reusable standalone base emitter template")));
+
+		// Modify disk .ndsl directly (simulating a Git review edit in VS Code) and import into a brand-new asset!
+		DiskEmitterText.ReplaceInline(TEXT(":`SpawnRate` 30.0"), TEXT(":`SpawnRate` 88.0"));
+		DiskEmitterText.ReplaceInline(TEXT("; Reusable standalone base emitter template"), TEXT("; Reviewed and tuned in Git PR #42"));
+		TestTrue(TEXT("Saving edited .ndsl to disk must succeed"), FFileHelper::SaveStringToFile(DiskEmitterText, *ExportedEmitterFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM));
+
+		const FString ImportedEmitterPath = FString::Printf(TEXT("/Game/Tests/NE_Imported_%s.NE_Imported_%s"), *Suffix, *Suffix);
+		FGraphDslWriteResult ImportRes = UNiagaraDslToolset::ImportFromFile(ExportedEmitterFile, ImportedEmitterPath, /*bCreateIfMissing=*/true);
+		TestFalse(TEXT("ImportFromFile(bCreateIfMissing=true) must return valid Revision"), ImportRes.Revision.IsEmpty());
+
+		FGraphDslReadResult ImportedRead = UNiagaraDslToolset::Read(ImportedEmitterPath, TEXT(""));
+		TestTrue(TEXT("Imported emitter must have SpawnRate 88.0"), ImportedRead.Dsl.Contains(TEXT(":`SpawnRate` 88.0")));
+		TestTrue(TEXT("Imported emitter must preserve Git PR comment"), ImportedRead.Dsl.Contains(TEXT("; Reviewed and tuned in Git PR #42")));
+
+		return true;
+	}
+}
+
+#endif

@@ -1,0 +1,43 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0.0",
+	"FriendlyName": "Niagara DSL Toolset (NiagaraAsCode)",
+	"Description": "Native UE 5.9 GraphDsl + MCP toolset for 1:1 bidirectional text authoring, editing, reading, compiling, diffing, and Git .ndsl mirroring of UNiagaraSystem, standalone UNiagaraEmitter, and standalone UNiagaraScript assets (including Stateless emitters, Scratch Pad multi-line HLSL, StaticSwitch, Event Handlers, Simulation Stages, and persistent comments).",
+	"Category": "FX",
+	"CreatedBy": "NiagaraAsCode",
+	"CreatedByURL": "https://github.com/sheeepa",
+	"DocsURL": "https://github.com/sheeepa/NiagaraAsCode",
+	"MarketplaceURL": "",
+	"SupportURL": "https://github.com/sheeepa/NiagaraAsCode/issues",
+	"EngineVersion": "5.9.0",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"EditorOnly": true,
+	"Modules": [
+		{
+			"Name": "NiagaraDslToolset",
+			"Type": "Editor",
+			"LoadingPhase": "Default",
+			"TargetAllowList": [
+				"Editor"
+			]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "GraphDsl",
+			"Enabled": true
+		},
+		{
+			"Name": "ToolsetRegistry",
+			"Enabled": true
+		},
+		{
+			"Name": "Niagara",
+			"Enabled": true
+		}
+	]
+}

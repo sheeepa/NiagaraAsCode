@@ -1,0 +1,16 @@
+; 全项目可复用的独立 Niagara Module 资产：内置 StaticSwitch 编译期切换“螺旋轨道 / 纯上升”两种运动模式
+(script `NM_Gym_OrbitPulse` :usage "Module" :library-visibility "Library" :category "NiagaraAsCode" :description "Applies optional helical orbital swirl controlled by a compile-time StaticSwitch."
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1` (pin `Particles.Position` :type "Position") (pin `Particles.Velocity` :type "Vector") (pin `Engine.DeltaTime` :type "Float") (pin `Module.OrbitSpeed` :type "Float" :default 380.0) (pin `Module.RiseSpeed` :type "Float" :default 140.0)))
+  ; 模式 A（开启轨道）：切向旋转 + 向心牵引 + 垂直爬升
+  (bind `hlsl_1` (`CustomHlsl` :title "ComputeOrbit" :code "float3 r = float3(Pos.x, Pos.y, 0.0);
+float d = max(length(r), 1.0);
+float3 tanDir = float3(-r.y, r.x, 0.0) / d;
+float3 pull = -(r / d) * (d * 1.4);
+OutVel = Vel + (tanDir * OrbitSpeed + pull + float3(0.0, 0.0, RiseSpeed)) * Dt;" (pin `Pos` :dir "in" :type "Position" :value `get_1.Particles.Position`) (pin `Vel` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`) (pin `Dt` :dir "in" :type "Float" :value `get_1.Engine.DeltaTime`) (pin `OrbitSpeed` :dir "in" :type "Float" :value `get_1.Module.OrbitSpeed`) (pin `RiseSpeed` :dir "in" :type "Float" :value `get_1.Module.RiseSpeed`) (pin `OutVel` :dir "out" :type "Vector")))
+  ; 模式 B（关闭轨道）：仅施加稳定垂直浮力
+  (bind `hlsl_2` (`CustomHlsl` :title "ComputeStraightRise" :code "OutVel = Vel + float3(0.0, 0.0, RiseSpeed) * Dt;" (pin `Vel` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`) (pin `Dt` :dir "in" :type "Float" :value `get_1.Engine.DeltaTime`) (pin `RiseSpeed` :dir "in" :type "Float" :value `get_1.Module.RiseSpeed`) (pin `OutVel` :dir "out" :type "Vector")))
+  ; StaticSwitch 静态开关：编译期按需裁剪分支，零运行时开销
+  (bind `sw_1` (`StaticSwitch` :name `UseOrbitMode` :type "Bool" :default true (pin `ChosenVel` :type "Vector" :`true` `hlsl_1.OutVel` :`false` `hlsl_2.OutVel`)))
+  (bind `set_1` (`MapSet` :in `in_1` (pin `Particles.Velocity` :type "Vector" :value `sw_1.ChosenVel`)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))

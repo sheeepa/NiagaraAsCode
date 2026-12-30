@@ -1,0 +1,21 @@
+; 全项目可继承的独立发射器母版：默认挂载独立模块 NM_Gym_OrbitPulse
+(emitter `NE_Gym_BaseOrbiter`
+  (settings :`bLocalSpace` true :`bDeterminism` true :`RandomSeed` 23)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :script "/Niagara/Modules/Emitter/SpawnRate.SpawnRate" :`SpawnRate` 55.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :script "/Niagara/Modules/Spawn/Initialization/V2/InitializeParticle.InitializeParticle" :`Lifetime` (dynamic `UniformRangedFloat` :script "/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat" :`Minimum` 1.5 :`Maximum` 2.3) :`Color` [4.0 2.6 0.4 1.0] :`Sprite Size Mode` "Uniform" :`Uniform Sprite Size` 12.0)
+    (module `AddVelocityInCone` :script "/Niagara/Modules/Spawn/Velocity/AddVelocityInCone.AddVelocityInCone" :`Velocity Strength` 95.0 :`Cone Angle` 65.0))
+  ; 主更新循环：调用独立 StaticSwitch 模块
+  (stage `ParticleUpdate`
+    (module `ParticleState` :script "/Niagara/Modules/Update/Lifetime/ParticleState.ParticleState")
+    (module `NM_Gym_OrbitPulse` :script "/Game/FeatureGym/Library/NM_Gym_OrbitPulse.NM_Gym_OrbitPulse" :`OrbitSpeed` 420.0 :`RiseSpeed` 150.0)
+    (module `Drag` :script "/Niagara/Modules/Update/Forces/Drag.Drag" :`Use Linear Drag` true :`Drag` 1.1)
+    (module `ScaleSpriteSize` :script "/Niagara/Modules/Update/Size/ScaleSpriteSize.ScaleSpriteSize" :`Uniform Curve Sprite Scale`
+      (curve :interp "Cubic"
+        (0.0 0.25)
+        (0.35 1.15)
+        (1.0 0.0)))
+    (module `SolveForcesAndVelocity` :script "/Niagara/Modules/Solvers/SolveForcesAndVelocity.SolveForcesAndVelocity"))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties" :`Material` /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial :`Alignment` VelocityAligned))

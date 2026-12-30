@@ -1,0 +1,6 @@
+*.ndsl text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.uasset binary
+*.umap binary
+*.png binary
