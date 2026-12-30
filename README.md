@@ -25,11 +25,20 @@
 >
 > **NiagaraAsCode breaks Niagara out of the black box.** One plugin compiles live **Unreal Engine 5.3 – 5.9+** Niagara assets into clean, deterministic `.ndsl` text and writes changes straight back 1:1. Everything a VFX artist authors in the Niagara Editor is now writable as code, refactorable by AI at full speed, and reviewable line by line in Git.
 
-- **One plugin across UE 5.3 – 5.9+, zero friction** — Auto-detects your engine at build time: runs on Epic's native `GraphDsl` + built-in MCP on **UE 5.9+**, and seamlessly switches to our standalone MIT DSL core + embedded Streamable HTTP `/mcp` server on **UE 5.3 – 5.8**. Same `.ndsl` grammar, same `http://127.0.0.1:8000/mcp` endpoint, zero manual switches.
-- **Native editor integration, zero brittle hacks** — Instant Niagara Editor ViewModel refresh and full `Ctrl+Z` Undo across every supported engine version.
-- **Atomic rollback, zero broken assets** — Every write validates VM + GPU shaders; one bad line of HLSL rolls back cleanly so AI fixes it on the spot.
-- **Artists keep the Editor. AI runs at code speed.** — `.uasset` stays the live source of truth; saving auto-mirrors deterministic UTF-8 `.ndsl` files to disk for clean PR diffs (plus an optional live disk watcher).
-- **Persistent `;` comments, zero runtime cost** — Stored in UE editor metadata (`NodeComment` / `StackNote` / `ScriptMetaData`), stripped from compiled bytecode, preserved across every round-trip.
+## Why Not Just Use UE Python or Raw MCP Tools?
+
+AI models are built to **read and edit code**, not poke dozens of imperative Unreal APIs one blind call at a time. That is the exact reason Epic built `BlueprintDslToolset` for Blueprints — NiagaraAsCode brings that same code-first breakthrough to Niagara across **UE 5.3 – 5.9+**.
+
+| | Raw UE Python / Imperative MCP | **NiagaraAsCode (`.ndsl`)** |
+|---|---|---|
+| **Reading existing VFX** | Piecemeal property getters; cannot cleanly dump curves, 2D graphs, events, or overrides into one view | Compiles the entire Niagara asset into dozens of clean text lines — AI sees everything in **one read** |
+| **Authoring & refactoring** | Dozens of brittle tool calls or fragile scripts to build one emitter | Write or surgically `Edit` an entire system, Scratch Pad, or event chain in **one pass** |
+| **Error safety** | A script failing halfway leaves corrupted half-built assets behind | Every write validates VM + GPU shaders; one bad HLSL line triggers **atomic rollback** |
+| **Git & code review** | Binary `.uasset` diffs are unreadable; throwaway Python scripts drift from reality | Saving `.uasset` auto-mirrors deterministic `.ndsl` files for **line-by-line PR review** |
+| **Feature ceiling** | Usually covers basic modules only; misses Scratch Pads, Stateless, inheritance, StaticSwitch | **1:1 full Niagara Editor coverage** + native `Ctrl+Z` Undo and instant Editor refresh |
+
+- **One plugin across UE 5.3 – 5.9+, zero manual switches** — Auto-detects your engine at build time: runs on Epic's native `GraphDsl` + built-in MCP on **UE 5.9+**, and seamlessly switches to our standalone MIT DSL core + embedded Streamable HTTP `/mcp` server on **UE 5.3 – 5.8** (same `.ndsl` syntax, same `http://127.0.0.1:8000/mcp` endpoint).
+- **Artists keep the Editor. AI runs at code speed.** — `.uasset` stays the live source of truth; edits refresh open Niagara windows immediately with native `Ctrl+Z` Undo, and `;` comments persist in UE editor metadata with zero runtime cost.
 
 ## A Complete Niagara System in 31 Lines
 
@@ -138,12 +147,17 @@ Exposed identically to **MCP**, **Python**, and **Blueprint** (full reference in
 | **Verify & Diff** | `Compile` (`bWaitForGPUShaders`), `Diff` |
 | **Git Mirror** | `ExportToFile`, `ImportFromFile`, `SyncFolderToDisk`, `SetDiskSyncOptions` |
 
-## Proof in Numbers (`v1.1.0`)
+## Battle-Tested Across 4 Real UE Versions (`v1.1.0`)
 
-- **4 Real UE Versions Verified (`UE 5.3` / `UE 5.7` / `UE 5.8` / `UE 5.9`)** — **24 / 24** UE Automation Test suites passing (`6/6` on every version, `0` errors).
-- **Standalone Packaging Green** — `RunUAT BuildPlugin` passing on all 4 engines (`-StrictIncludes` verified on UE 5.7, UE 5.8, and UE 5.9).
-- **Live HTTP `/mcp` E2E Verified** — Full `initialize` → `tools/list` → `CreateSystem` → `Write` → `Read` → `Edit` → broken-HLSL rollback (`isError: true`) → GPU `Compile` → `ExportToFile` verified live on **UE 5.3**, **UE 5.8** (embedded MCP), and **UE 5.9** (native MCP).
-- **116 / 116 Stock Corpus** — All 116 built-in UE 5.9 Niagara assets read cleanly; **76 / 76** Systems & Emitters byte-idempotent on first round-trip.
+Every core scenario below is verified automatically on real **UE 5.3, UE 5.7, UE 5.8, and UE 5.9** installations (`0` errors, clean standalone `RunUAT BuildPlugin` packaging on all 4 engines):
+
+- **Full System Round-Trip & Safety Rollback** — Creates a complete system from scratch (User variables, nested Dynamic Inputs, inline HLSL, cubic float curves, HDR color curves, renderers), verifies **byte-for-byte identical Read → Write round-trip**, applies surgical edits, and confirms invalid nodes roll back cleanly without dirtying the asset.
+- **Complex Mechanics & In-Place Reordering** — Verifies full-type User variables (Material, StaticMesh, Curve, Data Channel), cross-emitter Event Handlers (`DeathEvent` triggering secondary bursts), multi-stage GPU Simulation Stages, and **in-place module reordering without breaking node GUIDs**.
+- **2D Scratch Pads & Broken-HLSL Rollback** — Authors a custom multi-line `CustomHlsl` 2D node graph from text and mounts it into an emitter; injects a syntax error into HLSL and confirms the compile gate rejects it and restores the exact original graph byte-for-byte.
+- **Stateless Emitters (UE 5.7+)** — Verifies full Stateless emitters, spawn configs, and all 12 Distribution types on UE 5.7–5.9 (and graceful error handling with zero crashes on UE 5.3–5.6).
+- **Comments, `StaticSwitch`, Standalone Assets & Git Mirroring** — Verifies persistent `;` comments surviving round-trips, compile-time `StaticSwitch` branches, standalone Emitter inheritance & standalone Script creation, plus `.ndsl` disk export, import, and diff.
+- **116 Built-In UE Assets Stress Test** — Scanned all **116** stock UE 5.9 Niagara assets: **116 / 116** read with zero crashes, and **76 / 76** Systems & Emitters round-trip byte-identically on the first pass.
+- **Live AI MCP End-to-End** — Verified live over HTTP `/mcp` on **UE 5.3**, **UE 5.8** (embedded MCP), and **UE 5.9** (native MCP): handshake, tool discovery, create, write, scoped edit, broken-HLSL rollback, GPU shader compile, and `.ndsl` export.
 
 ## Repository Layout
 
