@@ -5,7 +5,7 @@
 <h1 align="center">NiagaraAsCode</h1>
 
 <p align="center">
-  Lossless bidirectional Niagara ↔ text DSL compiler and native MCP toolset for Unreal Engine 5.9.
+  Bidirectional text compiler for Unreal Engine Niagara.
 </p>
 
 <p align="center">

@@ -5,7 +5,7 @@
 <h1 align="center">NiagaraAsCode</h1>
 
 <p align="center">
-  Unreal Engine 5.9 原生 Niagara 双向文本编译器与 MCP 工具集。
+  Niagara 双向文本编译工具。
 </p>
 
 <p align="center">
