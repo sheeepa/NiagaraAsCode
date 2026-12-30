@@ -1,10 +1,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "NiagaraDslCompat.h"
 #include "GraphDsl/DslForm.h"
 #include "GraphDsl/GraphDslPropertyCodec.h"
 #include "NiagaraCommon.h"
 #include "NiagaraEmitter.h"
+#if WITH_NIAGARA_STATELESS
+#include "NiagaraEmitterBase.h"
+#endif
 #include "NiagaraTypes.h"
 #include "NiagaraVariant.h"
 
@@ -21,8 +25,14 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 	 * - Single-precision Niagara math types (FVector2f/3f/4f, FQuat4f, FNiagaraPosition, FLinearColor,
 	 *   FNiagaraFloat/Int32/Bool) -> compact array/scalar forms
 	 */
+#if WITH_NIAGARA_STATELESS
+	using FNiagaraEmitterContext = FVersionedNiagaraEmitterBase;
+#else
+	using FNiagaraEmitterContext = FVersionedNiagaraEmitter;
+#endif
+
 	Props::FDslPropertyCodecHooks BuildNiagaraPropertyCodecHooks(
-		const FVersionedNiagaraEmitterBase& ContextEmitter = FVersionedNiagaraEmitterBase(),
+		const FNiagaraEmitterContext& ContextEmitter = FNiagaraEmitterContext(),
 		ENiagaraRendererSourceDataMode SourceMode = ENiagaraRendererSourceDataMode::Particles,
 		bool bStaticIntParamBinding = false);
 

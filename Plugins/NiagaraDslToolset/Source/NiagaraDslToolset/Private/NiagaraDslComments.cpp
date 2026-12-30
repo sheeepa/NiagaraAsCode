@@ -1,4 +1,5 @@
 #include "NiagaraDslComments.h"
+#include "NiagaraDslCompat.h"
 
 #include "EdGraph/EdGraphNode.h"
 #include "NiagaraEmitter.h"
@@ -8,6 +9,8 @@
 #include "NiagaraStackEditorData.h"
 #include "NiagaraSystem.h"
 #include "NiagaraSystemEditorData.h"
+#include "UObject/MetaData.h"
+#include "UObject/Package.h"
 
 namespace UE::GraphDsl::NiagaraDsl::Comments
 {
@@ -115,10 +118,24 @@ namespace UE::GraphDsl::NiagaraDsl::Comments
 		{
 			return FString();
 		}
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 5)
 		if (TOptional<FNiagaraStackNoteData> Note = const_cast<UNiagaraStackEditorData*>(StackData)->GetStackNote(Key))
 		{
 			return Note->Message.ToString();
 		}
+#else
+		if (UPackage* Pkg = StackData->GetOutermost())
+		{
+			if (UMetaData* Meta = Pkg->GetMetaData())
+			{
+				const FString Val = Meta->GetValue(StackData, FName(*Key));
+				if (!Val.IsEmpty())
+				{
+					return Val;
+				}
+			}
+		}
+#endif
 		return FString();
 	}
 
@@ -133,6 +150,7 @@ namespace UE::GraphDsl::NiagaraDsl::Comments
 		{
 			return;
 		}
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 5)
 		StackData->Modify();
 		if (Comment.IsEmpty())
 		{
@@ -149,6 +167,24 @@ namespace UE::GraphDsl::NiagaraDsl::Comments
 			Note.bInlineNote = true;
 			StackData->AddOrReplaceStackNote(Key, Note, /*bBroadcast=*/false);
 		}
+#else
+		if (UPackage* Pkg = StackData->GetOutermost())
+		{
+			if (UMetaData* Meta = Pkg->GetMetaData())
+			{
+				Meta->Modify();
+				StackData->Modify();
+				if (Comment.IsEmpty())
+				{
+					Meta->RemoveValue(StackData, FName(*Key));
+				}
+				else
+				{
+					Meta->SetValue(StackData, FName(*Key), *Comment);
+				}
+			}
+		}
+#endif
 	}
 
 	FString ReadNodeComment(const UEdGraphNode* Node)

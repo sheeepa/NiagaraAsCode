@@ -1,6 +1,6 @@
 # Verified Canonical `.ndsl` Examples (All Plugin Features)
 
-Every `.ndsl` example below is verified against UE 5.9 `NiagaraDslToolset` (compiles cleanly with zero errors and round-trips byte-identically). Use these as structural syntax templates.
+Every `.ndsl` example below is verified across UE 5.3–5.9+ `NiagaraDslToolset` (Stateless emitter example applies to UE 5.7+; all examples compile cleanly with zero errors and round-trip byte-identically). Use these as structural syntax templates.
 
 ---
 

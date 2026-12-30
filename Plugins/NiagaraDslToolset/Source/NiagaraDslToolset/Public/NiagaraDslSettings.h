@@ -40,6 +40,22 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Disk Sync")
 	TArray<FString> ExcludedContentPrefixes;
 
+	/**
+	 * On UE 5.3-5.8 (where Epic's built-in UE 5.9 MCP plugin is unavailable), automatically start
+	 * NiagaraAsCode's embedded Streamable HTTP MCP server when running interactive Unreal Editor.
+	 * Ignored on UE 5.9+ (which uses Unreal's native ModelContextProtocol plugin).
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Embedded MCP (UE 5.3-5.8)")
+	bool bAutoStartEmbeddedMcpServer = true;
+
+	/** Default HTTP port for the embedded UE 5.3-5.8 MCP server (overridden by -ModelContextProtocolPort= or -NiagaraDslMcpPort=). */
+	UPROPERTY(Config, EditAnywhere, Category = "Embedded MCP (UE 5.3-5.8)", meta = (ClampMin = "1024", ClampMax = "65535"))
+	int32 EmbeddedMcpPort = 8000;
+
+	/** HTTP route path for the embedded UE 5.3-5.8 MCP server (default "/mcp", matching UE 5.9). */
+	UPROPERTY(Config, EditAnywhere, Category = "Embedded MCP (UE 5.3-5.8)")
+	FString EmbeddedMcpPath = TEXT("/mcp");
+
 	virtual FName GetContainerName() const override { return FName(TEXT("Project")); }
 	virtual FName GetCategoryName() const override { return FName(TEXT("Plugins")); }
 	virtual FName GetSectionName() const override { return FName(TEXT("NiagaraDsl")); }

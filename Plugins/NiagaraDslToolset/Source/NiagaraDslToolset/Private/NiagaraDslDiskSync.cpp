@@ -1,8 +1,13 @@
 #include "NiagaraDslDiskSync.h"
+#include "NiagaraDslCompat.h"
+#if !NIAGARA_DSL_USE_NATIVE_GRAPHDSL
+#include "NiagaraDslMcpServer.h"
+#endif
 
 #include "NiagaraDslDomain.h"
 #include "NiagaraDslNiagaraBridge.h"
 #include "NiagaraDslSettings.h"
+#include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "DirectoryWatcherModule.h"
@@ -42,6 +47,9 @@ void UNiagaraDslSettings::PostEditChangeProperty(FPropertyChangedEvent& Property
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 	UE::GraphDsl::NiagaraDsl::FNiagaraDslDiskSync::Get().RefreshWatcherFromSettings();
+#if !NIAGARA_DSL_USE_NATIVE_GRAPHDSL
+	UE::GraphDsl::NiagaraDsl::FNiagaraDslMcpServer::Get().RestartFromSettings();
+#endif
 }
 #endif
 
@@ -607,7 +615,8 @@ namespace UE::GraphDsl::NiagaraDsl
 		{
 			return;
 		}
-		if (!SaveContext.SaveSucceeded() || SaveContext.IsCooking() || SaveContext.IsProceduralSave() || SaveContext.IsFromAutoSave())
+		const bool bIsFromAutoSave = (SaveContext.GetSaveFlags() & SAVE_FromAutosave) != 0;
+		if (!SaveContext.SaveSucceeded() || SaveContext.IsCooking() || SaveContext.IsProceduralSave() || bIsFromAutoSave)
 		{
 			return;
 		}
@@ -637,7 +646,13 @@ namespace UE::GraphDsl::NiagaraDsl
 				}
 			}
 			return true;
-		}, EGetObjectsFlags::None);
+		},
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 8)
+		EGetObjectsFlags::None
+#else
+		/*bIncludeNestedObjects=*/false
+#endif
+		);
 
 		TGuardValue<bool> ReentrancyGuard(bSuppressAutoExport, true);
 		for (UObject* Asset : TopLevelAssets)

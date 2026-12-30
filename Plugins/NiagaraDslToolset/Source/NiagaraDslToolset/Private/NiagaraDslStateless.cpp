@@ -1,4 +1,5 @@
 #include "NiagaraDslStateless.h"
+#include "NiagaraDslCompat.h"
 
 #include "NiagaraDslComments.h"
 #include "NiagaraDslErrorCodes.h"
@@ -6,10 +7,15 @@
 #include "GraphDsl/DslNames.h"
 #include "GraphDsl/DslValueForms.h"
 #include "GraphDsl/GraphDslPropertyCodec.h"
+#if WITH_NIAGARA_STATELESS
 #include "NiagaraEmitterBase.h"
+#endif
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraRendererProperties.h"
 #include "NiagaraSystem.h"
+#include "UObject/Package.h"
+
+#if WITH_NIAGARA_STATELESS
 
 namespace UE::GraphDsl::NiagaraDsl::Stateless
 {
@@ -694,3 +700,35 @@ namespace UE::GraphDsl::NiagaraDsl::Stateless
 		return true;
 	}
 }
+#else
+namespace UE::GraphDsl::NiagaraDsl::Stateless
+{
+	bool RaiseStatelessEmitter(
+		const UNiagaraSystem& System,
+		const FNiagaraEmitterHandle& Handle,
+		FDslForm& OutForm,
+		FGraphDslError& OutError)
+	{
+		OutError = FGraphDslError::Make(
+			ErrorCodes::StatelessUnsupported,
+			EGraphDslErrorKind::BadArgs,
+			TEXT("Stateless / Lightweight emitters are not available in this Unreal Engine version."));
+		return false;
+	}
+
+	bool LowerStatelessEmitter(
+		Bridge::FScopedNiagaraEditSession& Session,
+		UNiagaraSystem& System,
+		FNiagaraEmitterHandle& Handle,
+		const FDslForm& EmitterForm,
+		int32 SectionStart,
+		FGraphDslError& OutError)
+	{
+		OutError = FGraphDslError::Make(
+			ErrorCodes::StatelessUnsupported,
+			EGraphDslErrorKind::BadArgs,
+			TEXT("Stateless / Lightweight emitters (:mode \"Stateless\") require Unreal Engine 5.7+."));
+		return false;
+	}
+}
+#endif

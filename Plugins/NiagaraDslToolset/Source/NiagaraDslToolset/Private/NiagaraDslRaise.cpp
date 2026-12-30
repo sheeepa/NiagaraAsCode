@@ -150,7 +150,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				const bool bIsInherited = InheritedGuids.Contains(Node.NodeGuid) || ModuleItem->GetIsInherited();
 
 				// SetParameters (UNiagaraNodeAssignment) module.
-				const bool bModuleEnabled = FNiagaraStackGraphUtilities::GetModuleIsEnabled(Node).Get(ModuleItem->GetIsEnabled());
+				const bool bModuleEnabled = ModuleItem->GetIsEnabled();
 				if (UNiagaraNodeAssignment* AssignNode = Bridge::GetAssignmentNode(*ModuleItem))
 				{
 					TArray<FDslForm> SetParamItems;
@@ -520,7 +520,7 @@ namespace UE::GraphDsl::NiagaraDsl
 			// 1. Emitter non-default settings.
 			{
 				FVersionedNiagaraEmitterData DefaultData;
-				const FVersionedNiagaraEmitterBase EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
 				Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks(EmitterBase);
 				const UScriptStruct* DataStruct = FVersionedNiagaraEmitterData::StaticStruct();
 				TArray<FDslForm> SettingItems;
@@ -676,7 +676,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				UNiagaraSimulationStageGeneric* DefaultStageTemplate = SimStages.Num() > 0
 					? NewObject<UNiagaraSimulationStageGeneric>(GetTransientPackage())
 					: nullptr;
-				const FVersionedNiagaraEmitterBase EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
 
 				for (int32 SIdx = 0; SIdx < SimStages.Num(); ++SIdx)
 				{
@@ -784,7 +784,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				}
 
 				const UObject* CDO = Renderer->GetClass()->GetDefaultObject();
-				const FVersionedNiagaraEmitterBase EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
 				Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks(EmitterBase, Renderer->GetCurrentSourceMode());
 				FString Err;
 				for (TFieldIterator<FProperty> It(Renderer->GetClass()); It; ++It)

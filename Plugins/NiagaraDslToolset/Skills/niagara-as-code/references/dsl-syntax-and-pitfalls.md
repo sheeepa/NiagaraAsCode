@@ -1,6 +1,6 @@
 # Niagara DSL (`.ndsl`) Syntax Reference & Technical Pitfalls
 
-Complete dialect reference verified against UE 5.9 `NiagaraDslToolset`.
+Complete dialect reference verified across UE 5.3–5.9+ `NiagaraDslToolset`.
 
 ---
 
@@ -158,7 +158,7 @@ OutVel = Vel + (float3(-r.y, r.x, 0.0) / d) * Strength * Dt;"
 
 ---
 
-## 5. UE 5.9 Stateless / Lightweight Emitters
+## 5. Stateless / Lightweight Emitters (UE 5.7+)
 
 Stateless emitters use `(emitter `Name` :mode "Stateless" ...)` with `(spawn-info ...)` and `NiagaraStatelessModule_*` classes instead of `(stage ...)`:
 - **All 10 `(dist ...)` modes**:

@@ -1,4 +1,5 @@
 #include "NiagaraDslLower.h"
+#include "NiagaraDslCompat.h"
 
 #include "NiagaraDslComments.h"
 #include "NiagaraDslDocs.h"
@@ -14,7 +15,6 @@
 #include "GraphDsl/GraphDslPropertyCodec.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterHandle.h"
-#include "NiagaraExternalSystemEditorUtilities.h"
 #include "NiagaraNodeAssignment.h"
 #include "NiagaraNodeFunctionCall.h"
 #include "NiagaraRendererProperties.h"
@@ -23,6 +23,7 @@
 #include "NiagaraSystem.h"
 #include "NiagaraSystemEditorData.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
+#include "ViewModels/NiagaraSystemViewModel.h"
 #include "ViewModels/Stack/NiagaraStackFunctionInput.h"
 #include "ViewModels/Stack/NiagaraStackModuleItem.h"
 #include "ViewModels/Stack/NiagaraStackScriptItemGroup.h"
@@ -33,7 +34,7 @@ namespace UE::GraphDsl::NiagaraDsl
 	{
 		bool ParseRendererPropertiesObject(
 			UNiagaraRendererProperties& Renderer,
-			const FVersionedNiagaraEmitterBase& VersionedEmitter,
+			const Codec::FNiagaraEmitterContext& VersionedEmitter,
 			const FDslForm& RendForm,
 			FLowerDiagnostics& Diag)
 		{
@@ -1299,6 +1300,7 @@ namespace UE::GraphDsl::NiagaraDsl
 			// Full first-class Stateless / Lightweight emitter Lower support!
 			if (bWantStateless || Bridge::IsStatelessEmitter(*Handle))
 			{
+#if WITH_NIAGARA_STATELESS
 				if (bWantStateless && Handle->GetEmitterMode() != ENiagaraEmitterMode::Stateless)
 				{
 					Handle->SetEmitterMode(System, ENiagaraEmitterMode::Stateless);
@@ -1316,6 +1318,9 @@ namespace UE::GraphDsl::NiagaraDsl
 					}
 					return Stateless::LowerStatelessEmitter(Session, System, *Handle, EmitterForm, SectionStart, OutError);
 				}
+#else
+				return Stateless::LowerStatelessEmitter(Session, System, *Handle, EmitterForm, SectionStart, OutError);
+#endif
 			}
 
 			Bridge::ModifyEmitterAndSubObjects(System, *Handle);
@@ -1419,7 +1424,7 @@ namespace UE::GraphDsl::NiagaraDsl
 
 				FVersionedNiagaraEmitterData DefaultData;
 				const UScriptStruct* DataStruct = FVersionedNiagaraEmitterData::StaticStruct();
-				const FVersionedNiagaraEmitterBase EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
 				Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks(EmitterBase);
 				static const TArray<FName> WhitelistedProps = {
 					FName(TEXT("SimTarget")), FName(TEXT("bLocalSpace")), FName(TEXT("bDeterminism")),
@@ -1858,7 +1863,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				UNiagaraSimulationStageGeneric* DefaultStageTemplate = DesiredStages.Num() > 0
 					? NewObject<UNiagaraSimulationStageGeneric>(GetTransientPackage())
 					: nullptr;
-				const FVersionedNiagaraEmitterBase EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
 				static const TArray<FName> SimStageProps = {
 					FName(TEXT("EnabledBinding")), FName(TEXT("IterationSource")), FName(TEXT("NumIterations")),
 					FName(TEXT("ExecuteBehavior")), FName(TEXT("bDisablePartialParticleUpdate")), FName(TEXT("DataInterface")),
@@ -2051,7 +2056,7 @@ namespace UE::GraphDsl::NiagaraDsl
 						Rend = NewObject<UNiagaraRendererProperties>(VersionedEmitter.Emitter, DesiredRenderers[DIdx].Class, NAME_None, RF_Transactional);
 						VersionedEmitter.Emitter->AddRenderer(Rend, VersionedEmitter.Version);
 					}
-					const FVersionedNiagaraEmitterBase EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+					const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
 					if (!ParseRendererPropertiesObject(*Rend, EmitterBase, *DesiredRenderers[DIdx].Form, Diag))
 					{
 						return false;

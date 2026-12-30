@@ -1,9 +1,11 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Templates/UnrealTemplate.h"
 
 #include "GraphDsl/GraphDslService.h"
 #include "GraphDsl/GraphDslVocabulary.h"
+#include "NiagaraDslCompat.h"
 #include "NiagaraDslDomain.h"
 #include "NiagaraDslNiagaraBridge.h"
 #include "NiagaraDslToolset.h"
@@ -373,8 +375,40 @@ namespace UE::GraphDsl::NiagaraDsl::Tests
 		TestTrue(TEXT("Captured pre-reorder GUIDs"), GravityGuidBefore.IsValid() && DragGuidBefore.IsValid());
 
 		// Swap GravityForce and Drag in Burst's ParticleUpdate via Edit.
-		const FString GravityLine = TEXT("    (module `GravityForce` :script \"/Niagara/Modules/Update/Forces/GravityForce.GravityForce\" :`Gravity` [0.0 0.0 -300.0])");
-		const FString DragLine = TEXT("    (module `Drag` :script \"/Niagara/Modules/Update/Forces/Drag.Drag\" :`Use Linear Drag` true :`Drag` 1.5)");
+		// Extract the exact canonical lines from Write2 so engine-version differences in stock module defaults
+		// (e.g., UE 5.3 Drag exposing `Use Rotational Drag`) don't break the OldString match.
+		FString GravityLine, DragLine;
+		{
+			TArray<FString> Lines;
+			Write2.GetValue().Dsl.ParseIntoArrayLines(Lines, false);
+			bool bInBurst = false;
+			for (const FString& Line : Lines)
+			{
+				if (Line.StartsWith(TEXT("(emitter `Burst`")))
+				{
+					bInBurst = true;
+				}
+				else if (Line.StartsWith(TEXT("(emitter ")))
+				{
+					bInBurst = false;
+				}
+				if (bInBurst)
+				{
+					if (Line.Contains(TEXT("(module `GravityForce`")))
+					{
+						GravityLine = Line;
+					}
+					else if (Line.Contains(TEXT("(module `Drag`")))
+					{
+						DragLine = Line;
+					}
+				}
+			}
+		}
+		if (!TestTrue(TEXT("Found canonical GravityForce and Drag lines in Burst"), !GravityLine.IsEmpty() && !DragLine.IsEmpty()))
+		{
+			return false;
+		}
 		FDslTextEdit SwapModules;
 		SwapModules.OldString = GravityLine + TEXT("\n") + DragLine;
 		SwapModules.NewString = DragLine + TEXT("\n") + GravityLine;
@@ -553,9 +587,15 @@ namespace UE::GraphDsl::NiagaraDsl::Tests
 		BrokenHlslEdit.OldString = TEXT("OutVel = Vel + (radial / len) * Strength + float3(0.0, 0.0, Lift);");
 		BrokenHlslEdit.NewString = FString::Printf(TEXT("OutVel = UNDEFINED_BROKEN_%s + ;"), *Suffix);
 
-		AddExpectedError(TEXT("syntax error, unexpected"), EAutomationExpectedErrorFlags::Contains, 0);
-		TValueOrError<FGraphDslResult, FGraphDslError> BrokenRes = FGraphDslService::Get().Edit(
-			FNiagaraDslDomain::Get(), AssetPath, { BrokenHlslEdit }, ScopedSP.Revision, TEXT("scratch-pad/SpiralForce"));
+		// Suppress intentional HLSL compiler error logs during the broken-HLSL rollback check.
+		// (UE 5.3/5.8/5.9 emit LogNiagaraCompiler errors, while UE 5.7 records the failure only in compile output.)
+		TValueOrError<FGraphDslResult, FGraphDslError> BrokenRes = [&]()
+		{
+			TGuardValue<bool> SuppressLogErrorsGuard(bSuppressLogErrors, true);
+			TGuardValue<bool> SuppressLogWarningsGuard(bSuppressLogWarnings, true);
+			return FGraphDslService::Get().Edit(
+				FNiagaraDslDomain::Get(), AssetPath, { BrokenHlslEdit }, ScopedSP.Revision, TEXT("scratch-pad/SpiralForce"));
+		}();
 		TestTrue(TEXT("Broken HLSL inside CustomHlsl must fail compile gate and roll back"), BrokenRes.HasError());
 
 		FGraphDslReadResult AfterRollback = UNiagaraDslToolset::Read(AssetPath, TEXT("scratch-pad/SpiralForce"));
@@ -582,6 +622,16 @@ namespace UE::GraphDsl::NiagaraDsl::Tests
 
 	bool FNiagaraDslPhase4StatelessTest::RunTest(const FString& Parameters)
 	{
+#if !WITH_NIAGARA_STATELESS
+		// On UE 5.3-5.6 without Stateless emitters, verify graceful error instead of crash.
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
+		const FString AssetPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase4_%s"), *Suffix), TEXT("/Game/Tests"));
+		TestFalse(TEXT("CreateSystem must return non-empty path"), AssetPath.IsEmpty());
+		TValueOrError<FGraphDslResult, FGraphDslError> WriteRes =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, TEXT("(emitter `FastMotes` :mode \"Stateless\")"), TEXT(""));
+		TestTrue(TEXT("Stateless emitter write must return clean error on UE versions without Stateless support"), WriteRes.HasError());
+		return true;
+#else
 		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
 		const FString AssetPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase4_%s"), *Suffix), TEXT("/Game/Tests"));
 		if (!TestFalse(TEXT("CreateSystem must return non-empty path"), AssetPath.IsEmpty()))
@@ -662,6 +712,7 @@ namespace UE::GraphDsl::NiagaraDsl::Tests
 		TestTrue(TEXT("Stateless Edit must update Rate to 150.0"), ReadAfterEdit.Dsl.Contains(TEXT(":values [150.0]")));
 
 		return true;
+#endif
 	}
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(

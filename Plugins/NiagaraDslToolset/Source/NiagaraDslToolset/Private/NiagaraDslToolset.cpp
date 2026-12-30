@@ -1,6 +1,7 @@
 #include "NiagaraDslToolset.h"
 
 #include "NiagaraDslComments.h"
+#include "NiagaraDslCompat.h"
 #include "NiagaraDslDiskSync.h"
 #include "NiagaraDslDomain.h"
 #include "NiagaraDslErrorCodes.h"
@@ -11,7 +12,6 @@
 #include "GraphDsl/GraphDslDocs.h"
 #include "GraphDsl/GraphDslLowerKit.h"
 #include "GraphDsl/GraphDslService.h"
-#include "Kismet/KismetSystemLibrary.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraScript.h"
@@ -239,7 +239,7 @@ FString UNiagaraDslToolset::CreateSystem(const FString& AssetName, const FString
 			UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
 			UE::GraphDsl::EGraphDslErrorKind::Internal,
 			ErrorMsg);
-		UKismetSystemLibrary::RaiseScriptError(Err.FormatForModel());
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
 		return FString();
 	}
 	return NewSystem->GetPathName();
@@ -255,7 +255,7 @@ FString UNiagaraDslToolset::CreateEmitter(const FString& AssetName, const FStrin
 			UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
 			UE::GraphDsl::EGraphDslErrorKind::BadArgs,
 			ErrorMsg);
-		UKismetSystemLibrary::RaiseScriptError(Err.FormatForModel());
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
 		return FString();
 	}
 	return NewEmitter->GetPathName();
@@ -282,7 +282,7 @@ FString UNiagaraDslToolset::CreateScript(const FString& AssetName, const FString
 			UE::GraphDsl::NiagaraDsl::ErrorCodes::InvalidValue,
 			UE::GraphDsl::EGraphDslErrorKind::BadArgs,
 			FString::Printf(TEXT("Invalid script Usage '%s'. Expected \"Module\", \"DynamicInput\", or \"Function\"."), *Usage));
-		UKismetSystemLibrary::RaiseScriptError(Err.FormatForModel());
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
 		return FString();
 	}
 
@@ -294,7 +294,7 @@ FString UNiagaraDslToolset::CreateScript(const FString& AssetName, const FString
 			UE::GraphDsl::NiagaraDsl::ErrorCodes::CreateFailed,
 			UE::GraphDsl::EGraphDslErrorKind::Internal,
 			ErrorMsg);
-		UKismetSystemLibrary::RaiseScriptError(Err.FormatForModel());
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
 		return FString();
 	}
 	return NewScript->GetPathName();
@@ -310,7 +310,7 @@ FGraphDslReadResult UNiagaraDslToolset::Read(const FString& AssetPath, const FSt
 	{
 		const FString ErrStr = Result.GetError().FormatForModel();
 		UE_LOG(LogNiagaraDsl, Warning, TEXT("NiagaraDslToolset::Read failed: %s"), *ErrStr);
-		UKismetSystemLibrary::RaiseScriptError(ErrStr);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(ErrStr);
 		return FGraphDslReadResult();
 	}
 
@@ -331,7 +331,7 @@ FGraphDslWriteResult UNiagaraDslToolset::Write(const FString& AssetPath, const F
 	{
 		const FString ErrStr = Result.GetError().FormatForModel();
 		UE_LOG(LogNiagaraDsl, Warning, TEXT("NiagaraDslToolset::Write failed: %s"), *ErrStr);
-		UKismetSystemLibrary::RaiseScriptError(ErrStr);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(ErrStr);
 		return FGraphDslWriteResult();
 	}
 	if (!Result.GetValue().bDslMatchesInput && SyncDroppedTopLevelComments(AssetPath, Dsl, Result.GetValue().Dsl))
@@ -364,7 +364,7 @@ FGraphDslWriteResult UNiagaraDslToolset::Edit(
 	{
 		const FString ErrStr = Result.GetError().FormatForModel();
 		UE_LOG(LogNiagaraDsl, Warning, TEXT("NiagaraDslToolset::Edit failed: %s"), *ErrStr);
-		UKismetSystemLibrary::RaiseScriptError(ErrStr);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(ErrStr);
 		return FGraphDslWriteResult();
 	}
 
@@ -412,7 +412,7 @@ FNiagaraDslCompileResult UNiagaraDslToolset::Compile(const FString& AssetPath, b
 		UE::GraphDsl::NiagaraDsl::ErrorCodes::InvalidAsset,
 		UE::GraphDsl::EGraphDslErrorKind::BadArgs,
 		FString::Printf(TEXT("Could not load UNiagaraSystem, UNiagaraEmitter, or UNiagaraScript at '%s'."), *AssetPath));
-	UKismetSystemLibrary::RaiseScriptError(Err.FormatForModel());
+	UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err.FormatForModel());
 	return OutResult;
 }
 
@@ -430,7 +430,7 @@ FString UNiagaraDslToolset::Schema(const FString& AssetPath, const FString& Node
 		FGraphDslService::Get().NodeSchema(NiagaraDomain(), AssetPath, NodeType);
 	if (Result.HasError())
 	{
-		UKismetSystemLibrary::RaiseScriptError(Result.GetError().FormatForModel());
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Result.GetError().FormatForModel());
 		return FString();
 	}
 	return Result.StealValue();
@@ -444,7 +444,7 @@ FString UNiagaraDslToolset::Diff(const FString& OldAssetPath, const FString& New
 		FGraphDslService::Get().Read(NiagaraDomain(), OldAssetPath, TEXT(""), /*bIncludePositions=*/false);
 	if (OldRes.HasError())
 	{
-		UKismetSystemLibrary::RaiseScriptError(OldRes.GetError().FormatForModel());
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(OldRes.GetError().FormatForModel());
 		return FString();
 	}
 
@@ -452,7 +452,7 @@ FString UNiagaraDslToolset::Diff(const FString& OldAssetPath, const FString& New
 		FGraphDslService::Get().Read(NiagaraDomain(), NewAssetPath, TEXT(""), /*bIncludePositions=*/false);
 	if (NewRes.HasError())
 	{
-		UKismetSystemLibrary::RaiseScriptError(NewRes.GetError().FormatForModel());
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(NewRes.GetError().FormatForModel());
 		return FString();
 	}
 
@@ -465,7 +465,7 @@ FString UNiagaraDslToolset::ExportToFile(const FString& AssetPath, const FString
 	if (!UE::GraphDsl::NiagaraDsl::FNiagaraDslDiskSync::Get().ExportAssetToFile(AssetPath, FilePath, WrittenPath, Err))
 	{
 		UE_LOG(LogNiagaraDsl, Warning, TEXT("NiagaraDslToolset::ExportToFile failed: %s"), *Err);
-		UKismetSystemLibrary::RaiseScriptError(Err);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err);
 		return FString();
 	}
 	return WrittenPath;
@@ -478,7 +478,7 @@ FGraphDslWriteResult UNiagaraDslToolset::ImportFromFile(const FString& FilePath,
 	if (!UE::GraphDsl::NiagaraDsl::FNiagaraDslDiskSync::Get().ImportFileToAsset(FilePath, AssetPath, bCreateIfMissing, OutRes, ResolvedAsset, Err))
 	{
 		UE_LOG(LogNiagaraDsl, Warning, TEXT("NiagaraDslToolset::ImportFromFile failed: %s"), *Err);
-		UKismetSystemLibrary::RaiseScriptError(Err);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err);
 		return FGraphDslWriteResult();
 	}
 	return OutRes;

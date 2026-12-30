@@ -16,7 +16,9 @@
 #include "NiagaraScript.h"
 #include "NiagaraSimCache.h"
 #include "NiagaraVariant.h"
+#if WITH_NIAGARA_STATELESS
 #include "Stateless/NiagaraStatelessDistribution.h"
+#endif
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture.h"
@@ -188,6 +190,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 			return Name;
 		}
 
+#if WITH_NIAGARA_STATELESS
 		FString DistributionModeToString(ENiagaraDistributionMode Mode)
 		{
 			switch (Mode)
@@ -220,6 +223,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 			if (Str.Equals(TEXT("ColorGradient"), ESearchCase::IgnoreCase)) { OutMode = ENiagaraDistributionMode::ColorGradient; return true; }
 			return false;
 		}
+#endif
 
 		FDslForm RaiseRichCurveToForm(const FRichCurve& Curve)
 		{
@@ -574,14 +578,113 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 		// Reads a UObject* default value from the function script's default input node without mutating the graph.
 		UObject* GetObjectAssetDefaultNoMutate(UNiagaraStackFunctionInput& Input)
 		{
-			if (const UNiagaraNodeFunctionCall* FuncNode = Input.GetInputFunctionCallNodePtr())
+			const UNiagaraNodeFunctionCall& FuncNode = Input.GetInputFunctionCallNode();
+			if (UNiagaraScript* Script = FuncNode.FunctionScript)
 			{
-				if (UNiagaraScript* Script = FuncNode->FunctionScript)
-				{
-					(void)Script;
-				}
+				(void)Script;
 			}
 			return nullptr;
+		}
+
+		FNiagaraParameterHandle MakeAliasedInputHandleCompat(const UNiagaraStackFunctionInput& Input, const UNiagaraNodeFunctionCall& OwningCall)
+		{
+			const FNiagaraParameterHandle RawHandle = Input.GetInputParameterHandle();
+			if (RawHandle.IsModuleHandle())
+			{
+				return FNiagaraParameterHandle(FName(*OwningCall.GetFunctionName()), RawHandle.GetName());
+			}
+			return RawHandle;
+		}
+
+		bool ApplyDataInterfaceToStackInput(
+			UNiagaraStackFunctionInput& Input,
+			UClass* DIClass,
+			TFunctionRef<bool(UNiagaraDataInterface*, FString&)> MutateFn,
+			FString& OutError)
+		{
+			UNiagaraDataInterface* ExistingDI = Input.GetDataValueObject();
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 8)
+			bool bOk = true;
+			FString LambdaError;
+			Input.SetDataInterfaceValueExternal(DIClass, [&](UNiagaraDataInterface* PlaceholderDI)
+			{
+				if (!PlaceholderDI)
+				{
+					bOk = false;
+					LambdaError = TEXT("Null placeholder DataInterface.");
+					return;
+				}
+				if (ExistingDI && ExistingDI->GetClass() == PlaceholderDI->GetClass())
+				{
+					ExistingDI->CopyTo(PlaceholderDI);
+				}
+				bOk = MutateFn(PlaceholderDI, LambdaError);
+			});
+			if (!bOk)
+			{
+				OutError = LambdaError;
+			}
+			return bOk;
+#else
+			UNiagaraNodeFunctionCall* OwningCall = const_cast<UNiagaraNodeFunctionCall*>(&Input.GetInputFunctionCallNode());
+			if (!OwningCall)
+			{
+				OutError = TEXT("Missing owning function call node for DataInterface input.");
+				return false;
+			}
+			const FNiagaraParameterHandle AliasedHandle = MakeAliasedInputHandleCompat(Input, *OwningCall);
+			UEdGraphPin& OverridePin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(
+				*OwningCall,
+				AliasedHandle,
+				Input.GetInputType(),
+				FGuid(),
+				FGuid());
+			// Remove any stale linked input node on OverridePin so SetDataInterfaceValueForFunctionInput wires cleanly.
+			if (OverridePin.LinkedTo.Num() > 0)
+			{
+				TArray<UEdGraphNode*> OldLinkedNodes;
+				for (UEdGraphPin* LinkedPin : OverridePin.LinkedTo)
+				{
+					if (LinkedPin && LinkedPin->GetOwningNode())
+					{
+						OldLinkedNodes.AddUnique(LinkedPin->GetOwningNode());
+					}
+				}
+				OverridePin.BreakAllPinLinks();
+				if (UEdGraph* Graph = OwningCall->GetGraph())
+				{
+					for (UEdGraphNode* OldNode : OldLinkedNodes)
+					{
+						Graph->RemoveNode(OldNode);
+					}
+				}
+			}
+			UNiagaraDataInterface* NewDI = nullptr;
+			FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(
+				OverridePin,
+				DIClass,
+				AliasedHandle.GetParameterHandleString().ToString(),
+				NewDI);
+			if (!NewDI)
+			{
+				OutError = TEXT("Failed to create DataInterface override for function input.");
+				return false;
+			}
+			if (ExistingDI && ExistingDI != NewDI && ExistingDI->GetClass() == NewDI->GetClass())
+			{
+				ExistingDI->CopyTo(NewDI);
+			}
+			const bool bOk = MutateFn(NewDI, OutError);
+			if (bOk)
+			{
+				NewDI->Modify();
+				FPropertyChangedEvent ChangeEvt(nullptr, EPropertyChangeType::ValueSet);
+				NewDI->PostEditChangeProperty(ChangeEvt);
+				NewDI->OnChanged().Broadcast();
+				Input.RefreshChildren();
+			}
+			return bOk;
+#endif
 		}
 
 		bool LowerDynamicInputForm(UNiagaraStackFunctionInput& Input, const FDslForm& Form, FString& OutError)
@@ -745,7 +848,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 	}
 
 	Props::FDslPropertyCodecHooks BuildNiagaraPropertyCodecHooks(
-		const FVersionedNiagaraEmitterBase& ContextEmitter,
+		const FNiagaraEmitterContext& ContextEmitter,
 		ENiagaraRendererSourceDataMode SourceMode,
 		bool bStaticIntParamBinding)
 	{
@@ -757,8 +860,10 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 			return Struct == FNiagaraVariableAttributeBinding::StaticStruct()
 				|| Struct == FNiagaraParameterBindingWithValue::StaticStruct()
 				|| Struct == FNiagaraVariableDataInterfaceBinding::StaticStruct()
+#if WITH_NIAGARA_STATELESS
 				|| Struct == FNiagaraDistributionRangeInt::StaticStruct()
 				|| Struct->IsChildOf(FNiagaraDistributionBase::StaticStruct())
+#endif
 				|| Struct == TBaseStructure<FIntPoint>::Get()
 				|| Struct == FNiagaraTypeDefinition::GetVec2Def().GetScriptStruct()
 				|| Struct == FNiagaraTypeDefinition::GetVec3Def().GetScriptStruct()
@@ -806,7 +911,13 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					});
 					return Props::EReadResult::Value;
 				}
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 				const TConstArrayView<uint8> DefBytes = Binding.GetDefaultValueArray();
+#elif WITH_EDITORONLY_DATA
+				const TConstArrayView<uint8> DefBytes = Binding.GetDefaultValueEditorOnly();
+#else
+				const TConstArrayView<uint8> DefBytes;
+#endif
 				if (DefBytes.Num() == 0)
 				{
 					OutForm = FDslForm::MakeSymbol(TEXT("null"));
@@ -833,6 +944,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				OutForm = Name.IsNone() ? FDslForm::MakeSymbol(TEXT("null")) : Values::GraphName(Name.ToString());
 				return Props::EReadResult::Value;
 			}
+#if WITH_NIAGARA_STATELESS
 			if (Struct == FNiagaraDistributionRangeInt::StaticStruct())
 			{
 				const FNiagaraDistributionRangeInt& D = *static_cast<const FNiagaraDistributionRangeInt*>(StructPtr);
@@ -944,6 +1056,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				OutForm = FDslForm::MakeList(MoveTemp(Items));
 				return Props::EReadResult::Value;
 			}
+#endif
 			if (Struct == TBaseStructure<FIntPoint>::Get())
 			{
 				const FIntPoint& P = *static_cast<const FIntPoint*>(StructPtr);
@@ -1099,6 +1212,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				Binding.BoundVariable.SetName(FName(*Value.StringValue));
 				return true;
 			}
+#if WITH_NIAGARA_STATELESS
 			if (Struct == FNiagaraDistributionRangeInt::StaticStruct())
 			{
 				FNiagaraDistributionRangeInt& D = *static_cast<FNiagaraDistributionRangeInt*>(StructPtr);
@@ -1284,6 +1398,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 #endif
 				return true;
 			}
+#endif
 			if (Struct == TBaseStructure<FIntPoint>::Get())
 			{
 				if (!IsListLike(Value) || Value.Items.Num() != 2 || Value.Items[0].Kind != EDslFormKind::Int || Value.Items[1].Kind != EDslFormKind::Int)
@@ -1375,6 +1490,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				const FNiagaraVariableDataInterfaceBinding& B = *static_cast<const FNiagaraVariableDataInterfaceBinding*>(DefaultPtr);
 				return A.BoundVariable.GetName() == B.BoundVariable.GetName();
 			}
+#if WITH_NIAGARA_STATELESS
 			if (Struct == FNiagaraDistributionRangeInt::StaticStruct())
 			{
 				const FNiagaraDistributionRangeInt& A = *static_cast<const FNiagaraDistributionRangeInt*>(StructPtr);
@@ -1389,6 +1505,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				return A == B;
 #endif
 			}
+#endif
 			if (Struct == TBaseStructure<FIntPoint>::Get())
 			{
 				return *static_cast<const FIntPoint*>(StructPtr) == *static_cast<const FIntPoint*>(DefaultPtr);
@@ -2143,10 +2260,14 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 		}
 		case EValueMode::Linked:
 		{
-			const FNiagaraVariableBase LinkedVar = Input.GetLinkedParameterValue();
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
+			const FName LinkedName = Input.GetLinkedParameterValue().GetName();
+#else
+			const FName LinkedName = Input.GetLinkedValueHandle().GetParameterHandleString();
+#endif
 			OutForm = FDslForm::MakeList({
 				FDslForm::MakeSymbol(TEXT("link")),
-				Values::GraphName(LinkedVar.GetName().ToString())
+				Values::GraphName(LinkedName.ToString())
 			});
 			return true;
 		}
@@ -2275,7 +2396,11 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					return false;
 				}
 				const FName ParamName(*ValueForm.Items[1].StringValue);
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 				Input.SetLinkedParameterValue(FNiagaraVariableBase(InputType, ParamName));
+#else
+				Input.SetLinkedValueHandle(FNiagaraParameterHandle(ParamName));
+#endif
 				return true;
 			}
 
@@ -2323,11 +2448,12 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				{
 					Input.SetObjectAssetValue(TargetObj);
 				}
-				else if (UNiagaraNodeFunctionCall* OwningCall = Input.GetInputFunctionCallNodePtr())
+				else if (UNiagaraNodeFunctionCall* OwningCall = const_cast<UNiagaraNodeFunctionCall*>(&Input.GetInputFunctionCallNode()))
 				{
+					const FNiagaraParameterHandle AliasedHandle = MakeAliasedInputHandleCompat(Input, *OwningCall);
 					UEdGraphPin& OverridePin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(
 						*OwningCall,
-						Input.GetInputParameterHandle(),
+						AliasedHandle,
 						InputType,
 						FGuid(),
 						FGuid());
@@ -2335,7 +2461,7 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					FNiagaraStackGraphUtilities::SetObjectAssetValueForFunctionInput(
 						OverridePin,
 						ExpectedClass,
-						Input.GetInputParameterHandle().GetParameterHandleString().ToString(),
+						AliasedHandle.GetParameterHandleString().ToString(),
 						TargetObj);
 					Input.RefreshChildren();
 				}
@@ -2355,31 +2481,15 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					OutError = FString::Printf(TEXT("Input '%s' is not a Float Curve DataInterface."), *InputName);
 					return false;
 				}
-				bool bOk = true;
-				FString LambdaError;
-				UNiagaraDataInterface* ExistingDI = Input.GetDataValueObject();
-				Input.SetDataInterfaceValueExternal(DIClass, [&](UNiagaraDataInterface* PlaceholderDI)
+				return ApplyDataInterfaceToStackInput(Input, DIClass, [&](UNiagaraDataInterface* TargetDI, FString& Err) -> bool
 				{
-					if (ExistingDI && PlaceholderDI && ExistingDI->GetClass() == PlaceholderDI->GetClass())
+					if (UNiagaraDataInterfaceCurve* CurveDI = Cast<UNiagaraDataInterfaceCurve>(TargetDI))
 					{
-						ExistingDI->CopyTo(PlaceholderDI);
+						return LowerFloatCurveForm(*CurveDI, ValueForm, Err);
 					}
-					if (UNiagaraDataInterfaceCurve* CurveDI = Cast<UNiagaraDataInterfaceCurve>(PlaceholderDI))
-					{
-						bOk = LowerFloatCurveForm(*CurveDI, ValueForm, LambdaError);
-					}
-					else
-					{
-						bOk = false;
-						LambdaError = TEXT("Placeholder DI was not a UNiagaraDataInterfaceCurve.");
-					}
-				});
-				if (!bOk)
-				{
-					OutError = LambdaError;
+					Err = TEXT("Target DI was not a UNiagaraDataInterfaceCurve.");
 					return false;
-				}
-				return true;
+				}, OutError);
 			}
 
 			if (Head.Equals(TEXT("color-curve"), ESearchCase::CaseSensitive))
@@ -2390,31 +2500,15 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					OutError = FString::Printf(TEXT("Input '%s' is not a Color Curve DataInterface."), *InputName);
 					return false;
 				}
-				bool bOk = true;
-				FString LambdaError;
-				UNiagaraDataInterface* ExistingDI = Input.GetDataValueObject();
-				Input.SetDataInterfaceValueExternal(DIClass, [&](UNiagaraDataInterface* PlaceholderDI)
+				return ApplyDataInterfaceToStackInput(Input, DIClass, [&](UNiagaraDataInterface* TargetDI, FString& Err) -> bool
 				{
-					if (ExistingDI && PlaceholderDI && ExistingDI->GetClass() == PlaceholderDI->GetClass())
+					if (UNiagaraDataInterfaceColorCurve* ColorCurveDI = Cast<UNiagaraDataInterfaceColorCurve>(TargetDI))
 					{
-						ExistingDI->CopyTo(PlaceholderDI);
+						return LowerColorCurveForm(*ColorCurveDI, ValueForm, Err);
 					}
-					if (UNiagaraDataInterfaceColorCurve* ColorCurveDI = Cast<UNiagaraDataInterfaceColorCurve>(PlaceholderDI))
-					{
-						bOk = LowerColorCurveForm(*ColorCurveDI, ValueForm, LambdaError);
-					}
-					else
-					{
-						bOk = false;
-						LambdaError = TEXT("Placeholder DI was not a UNiagaraDataInterfaceColorCurve.");
-					}
-				});
-				if (!bOk)
-				{
-					OutError = LambdaError;
+					Err = TEXT("Target DI was not a UNiagaraDataInterfaceColorCurve.");
 					return false;
-				}
-				return true;
+				}, OutError);
 			}
 
 			if (Head.Equals(TEXT("di"), ESearchCase::CaseSensitive))
@@ -2425,33 +2519,10 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					OutError = FString::Printf(TEXT("Input '%s' is not a DataInterface."), *InputName);
 					return false;
 				}
-
-				bool bOk = true;
-				FString LambdaError;
-				UNiagaraDataInterface* ExistingDI = Input.GetDataValueObject();
-
-				Input.SetDataInterfaceValueExternal(DIClass, [&](UNiagaraDataInterface* PlaceholderDI)
+				return ApplyDataInterfaceToStackInput(Input, DIClass, [&](UNiagaraDataInterface* TargetDI, FString& Err) -> bool
 				{
-					if (!PlaceholderDI)
-					{
-						bOk = false;
-						LambdaError = TEXT("Null placeholder DataInterface.");
-						return;
-					}
-					// Red-Team P1-1 Defense: preserve omitted properties from existing override DI before patching.
-					if (ExistingDI && ExistingDI->GetClass() == PlaceholderDI->GetClass())
-					{
-						ExistingDI->CopyTo(PlaceholderDI);
-					}
-					bOk = LowerDataInterfaceForm(*PlaceholderDI, ValueForm, /*bResetOmittedToCDO=*/false, LambdaError);
-				});
-
-				if (!bOk)
-				{
-					OutError = LambdaError;
-					return false;
-				}
-				return true;
+					return LowerDataInterfaceForm(*TargetDI, ValueForm, /*bResetOmittedToCDO=*/false, Err);
+				}, OutError);
 			}
 		}
 

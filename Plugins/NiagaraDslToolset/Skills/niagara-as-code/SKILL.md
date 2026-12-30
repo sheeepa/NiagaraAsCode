@@ -1,28 +1,30 @@
 ---
 name: niagara-as-code
 description: >-
-  Author, read, edit, compile, diff, and Git-sync Unreal Engine 5.9 Niagara assets using the
-  native `NiagaraDslToolset` plugin (`.ndsl` S-expression text DSL). Covers full
+  Author, read, edit, compile, diff, and Git-sync Unreal Engine 5.3–5.9+ Niagara assets using the
+  `NiagaraDslToolset` plugin (`.ndsl` S-expression text DSL). Covers full
   `UNiagaraSystem`, standalone `UNiagaraEmitter` templates & `(inherits ...)`, standalone
   `UNiagaraScript` (`Module`/`DynamicInput`/`Function`), Scratch Pad 2D graphs with multi-line
-  `CustomHlsl` & `StaticSwitch`, UE 5.9 Stateless/Lightweight emitters, Event Handlers, GPU
+  `CustomHlsl` & `StaticSwitch`, Stateless/Lightweight emitters (UE 5.7+), Event Handlers, GPU
   Simulation Stages, UserVars/NDC, in-place module reordering, persistent non-compiled `;`
   comments, and `.ndsl` Git disk mirroring. Activate whenever the user asks to create, read,
-  modify, debug, refactor, diff, export, import, or review any UE 5.9 Niagara asset or `.ndsl`
+  modify, debug, refactor, diff, export, import, or review any UE 5.3–5.9+ Niagara asset or `.ndsl`
   file via `NiagaraDslToolset`.
 ---
 
 # NiagaraAsCode — `NiagaraDslToolset` Plugin Usage Skill
 
-Use this skill to control Unreal Engine 5.9 Niagara assets directly as canonical `.ndsl` text via the native `NiagaraDslToolset` plugin—with transactional rollback, `Revision` concurrency locking, live open-editor ViewModel sync, and Git-ready `.ndsl` disk mirroring.
+Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as canonical `.ndsl` text via the `NiagaraDslToolset` plugin—with transactional rollback, `Revision` concurrency locking, live open-editor ViewModel sync, and Git-ready `.ndsl` disk mirroring.
 
 > **Plugin Scope**: `NiagaraDslToolset` translates between UE Niagara assets (`UNiagaraSystem`, `UNiagaraEmitter`, `UNiagaraScript`) and `.ndsl` text. External Materials, Textures, and Meshes are out of scope—reference existing UE asset paths (e.g. `"/Game/.../M_MyMat.M_MyMat"` or `"/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"`).
 
 ---
 
-## 0. Connect to Unreal Engine 5.9 MCP
+## 0. Connect to Unreal Engine MCP (UE 5.3 – 5.9+)
 
-1. Ensure Unreal Engine 5.9 Editor is running with UE's built-in MCP server enabled (`UnrealEditor.exe "Path/To/Project.uproject" -ModelContextProtocolPort=8000`) and connected to your MCP client.
+1. Ensure Unreal Engine 5.3–5.9+ Editor is running with MCP listening (`UnrealEditor.exe "Path/To/Project.uproject" -ModelContextProtocolPort=8000`) and connected to your MCP client:
+   - **UE 5.9+**: served by Epic's built-in `ModelContextProtocol`.
+   - **UE 5.3 – 5.8**: served by `NiagaraDslToolset`'s embedded Streamable HTTP `/mcp` server (auto-starts on port `8000` by default in Editor sessions, or override via `-ModelContextProtocolPort=<port>` / **Project Settings → Plugins → Niagara DSL**). Both expose the exact same wire protocol and toolset name.
 2. Discover the active MCP server and confirm the toolset:
    - Call `list_toolsets` → locate `NiagaraDslToolset` (`NiagaraDslToolset.NiagaraDslToolset`).
    - Call `describe_toolsets` / `describe_tools` whenever you need exact JSON parameter schemas.
@@ -32,7 +34,7 @@ Use this skill to control Unreal Engine 5.9 Niagara assets directly as canonical
 
 ## 1. Tool Surface (`NiagaraDslToolset.NiagaraDslToolset` — 14 Functions)
 
-> **UE 5.9 MCP Exact Call Convention**: Always pass `toolset_name: "NiagaraDslToolset.NiagaraDslToolset"` and **exact `camelCase` JSON keys** (UE's MCP schema enforces `additionalProperties: false`). In UE Python, use `unreal.NiagaraDslToolset.<snake_case>(...)`.
+> **Exact MCP Call Convention (UE 5.3 – 5.9+)**: Always pass `toolset_name: "NiagaraDslToolset.NiagaraDslToolset"` and **exact `camelCase` JSON keys** (strict schema enforces `additionalProperties: false`). In UE Python, use `unreal.NiagaraDslToolset.<snake_case>(...)`.
 
 | Category | `tool_name` | Exact MCP JSON Arguments (`camelCase`) | Purpose |
 |---|---|---|---|
@@ -71,13 +73,13 @@ Use this skill to control Unreal Engine 5.9 Niagara assets directly as canonical
 |---|---|---|
 | Standard CPU particle stack | Standard Emitter inside `UNiagaraSystem` | `(emitter `Name` (stage `EmitterUpdate` ...) (stage `ParticleSpawn` ...) (stage `ParticleUpdate` ...) ...)` |
 | High-count GPU sim or Simulation Stages | GPU Emitter inside `UNiagaraSystem` | `(settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")` + optional `(sim-stage ...)` |
-| UE 5.9 Lightweight / Stateless emitter | Stateless Emitter inside `UNiagaraSystem` | `(emitter `Name` :mode "Stateless" (spawn-info ...) (module `NiagaraStatelessModule_...` ...) ...)` |
+| Lightweight / Stateless emitter (UE 5.7+) | Stateless Emitter inside `UNiagaraSystem` | `(emitter `Name` :mode "Stateless" (spawn-info ...) (module `NiagaraStatelessModule_...` ...) ...)` |
 | Cross-emitter event triggering | Event Handler stack | Source: `bRequiresPersistentIDs true` + `Generate*Event`; Target: `(event-handler ... :source-emitter ...)` |
 | System-local custom graph / multi-line HLSL | Embedded Scratch Pad | `(scratch-pad `Name` (bind ...))` mounted via `:script "scratch-pad/Name"` |
 | Project-wide reusable Module / DynamicInput / Function | Standalone `UNiagaraScript` | `CreateScript(...)` → `(script `Name` :usage "Module" ... (bind `sw_1` (`StaticSwitch` ...)))` |
 | Project-wide reusable Emitter template | Standalone `UNiagaraEmitter` + Inheritance | `CreateEmitter(...)` → child emitter uses `(inherits "/Game/.../NE_Base.NE_Base")` |
 
-> **Engine Limit**: UE 5.9 does not support standalone Stateless `.uasset` emitter files—Stateless mode is supported only inside `UNiagaraSystem`.
+> **Engine Limits**: Unreal Engine does not support standalone Stateless `.uasset` emitter files—Stateless mode is supported only inside `UNiagaraSystem` on **UE 5.7+** (UE 5.3–5.6 engines lack `NiagaraStatelessEmitter` and return a clear diagnostic error if `:mode "Stateless"` is authored).
 
 ---
 

@@ -1,4 +1,5 @@
 #include "NiagaraDslScratchPad.h"
+#include "NiagaraDslCompat.h"
 
 #include "NiagaraDslComments.h"
 #include "NiagaraDslErrorCodes.h"
@@ -19,6 +20,7 @@
 #include "NiagaraNodeInput.h"
 #include "NiagaraNodeOp.h"
 #include "NiagaraNodeOutput.h"
+#include "NiagaraNodeWithDynamicPins.h"
 #include "NiagaraScratchPadContainer.h"
 #include "NiagaraScript.h"
 #include "NiagaraScriptSource.h"
@@ -299,7 +301,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				{
 					TArray<uint8> Bytes;
 					Bytes.SetNumZeroed(Size);
-					if (Struct->ImportText(*Pin.DefaultValue, Bytes.GetData(), nullptr, PPF_None, nullptr, Struct->GetName()))
+					if (const_cast<UScriptStruct*>(Struct)->ImportText(*Pin.DefaultValue, Bytes.GetData(), nullptr, PPF_None, nullptr, Struct->GetName()))
 					{
 						return Codec::RaiseBytesValue(TypeDef, Bytes.GetData(), Bytes.Num(), OutForm);
 					}
@@ -447,6 +449,52 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			OutOrdered.Append(Remainder);
 		}
 
+		void AddVariableToParameterMapNodeCompat(UNiagaraNode* MapNode, bool bCreateInputPin, const FNiagaraVariable& Var)
+		{
+			if (!MapNode)
+			{
+				return;
+			}
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 8)
+			FNiagaraStackGraphUtilities::AddNewVariableToParameterMapNode(
+				reinterpret_cast<UNiagaraNodeParameterMapBase*>(MapNode),
+				bCreateInputPin,
+				Var);
+#else
+			struct FDynamicPinAccessor : public UNiagaraNodeWithDynamicPins
+			{
+				static void InvokeOnNewTypedPinAdded(UNiagaraNodeWithDynamicPins* Target, UEdGraphPin*& Pin)
+				{
+					(Target->*(&FDynamicPinAccessor::OnNewTypedPinAdded))(Pin);
+				}
+			};
+			const EEdGraphPinDirection Dir = bCreateInputPin ? EGPD_Input : EGPD_Output;
+			UEdGraphPin* AddPin = nullptr;
+			for (UEdGraphPin* Pin : MapNode->Pins)
+			{
+				if (Pin && Pin->Direction == Dir && IsDynamicAddPin(Pin))
+				{
+					AddPin = Pin;
+					break;
+				}
+			}
+			if (AddPin)
+			{
+				MapNode->Modify();
+				AddPin->Modify();
+				const UEdGraphSchema_Niagara* NiagaraSchema = GetDefault<UEdGraphSchema_Niagara>();
+				AddPin->PinType = NiagaraSchema->TypeDefinitionToPinType(Var.GetType());
+				AddPin->PinName = Var.GetName();
+				MapNode->CreatePin(
+					Dir,
+					FEdGraphPinType(UEdGraphSchema_Niagara::PinCategoryMisc, FName(TEXT("DynamicAddPin")), nullptr, EPinContainerType::None, false, FEdGraphTerminalType()),
+					TEXT("Add"));
+				FDynamicPinAccessor::InvokeOnNewTypedPinAdded(static_cast<UNiagaraNodeWithDynamicPins*>(MapNode), AddPin);
+				MapNode->MarkNodeRequiresSynchronization(TEXT("NiagaraDslAddParamPin"), true);
+			}
+#endif
+		}
+
 		// Refreshes every loaded UNiagaraNodeFunctionCall referencing a standalone UNiagaraScript.
 		void RefreshReferencingFunctionCallsGlobal(UNiagaraScript* Script)
 		{
@@ -460,11 +508,13 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					CallNode->MarkNodeRequiresSynchronization(TEXT("NiagaraDslScriptUpdated"), true);
 				}
 			}
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 			if (FModuleManager::Get().IsModuleLoaded(TEXT("NiagaraEditor")))
 			{
 				FNiagaraEditorModule& EditorMod = FModuleManager::GetModuleChecked<FNiagaraEditorModule>(TEXT("NiagaraEditor"));
 				EditorMod.ScriptApplied(Script, Script->GetExposedVersion().VersionGuid);
 			}
+#endif
 		}
 
 		FString LibraryVisibilityToString(ENiagaraScriptLibraryVisibility Vis)
@@ -1606,7 +1656,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 						return false;
 					}
 					const FName VarName(*PinForm.Items[1].StringValue);
-					FNiagaraStackGraphUtilities::AddNewVariableToParameterMapNode(MapBase, /*bCreateInputPin=*/false, FNiagaraVariable(PinType, VarName));
+					AddVariableToParameterMapNodeCompat(MapGetNode, /*bCreateInputPin=*/false, FNiagaraVariable(PinType, VarName));
 					if (DefForm)
 					{
 						PendingMapGetDefaults.Add({ MapGetNode, VarName, PinType, DefForm, DefForm->Line });
@@ -1682,7 +1732,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 						return false;
 					}
 					const FName VarName(*PinForm.Items[1].StringValue);
-					FNiagaraStackGraphUtilities::AddNewVariableToParameterMapNode(MapBase, /*bCreateInputPin=*/true, FNiagaraVariable(PinType, VarName));
+					AddVariableToParameterMapNodeCompat(MapSetNode, /*bCreateInputPin=*/true, FNiagaraVariable(PinType, VarName));
 					UEdGraphPin* NewInputPin = MapSetNode->FindPin(VarName, EGPD_Input);
 					if (NewInputPin && ValForm)
 					{
@@ -1871,8 +1921,9 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 
 				if (!DiFuncName.IsEmpty())
 				{
+					using FSigOutputVar = decltype(FNiagaraFunctionSignature::Outputs)::ElementType;
 					TArray<FNiagaraVariable> SigInputs;
-					TArray<FNiagaraVariableBase> SigOutputs;
+					TArray<FSigOutputVar> SigOutputs;
 					TArray<TPair<FName, const FDslForm*>> SigInputWires;
 					UClass* FirstDIClass = nullptr;
 
@@ -1900,7 +1951,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 						const FName PinName(*PinForm->Items[1].StringValue);
 						if (DirStr.Equals(TEXT("out"), ESearchCase::IgnoreCase))
 						{
-							SigOutputs.Add(FNiagaraVariableBase(PinType, PinName));
+							SigOutputs.Add(FSigOutputVar(PinType, PinName));
 						}
 						else
 						{
@@ -1927,10 +1978,14 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					// Hydrate full engine signature metadata (flags, owner class, variadic rules) from DI CDO when available.
 					if (FirstDIClass)
 					{
-						if (const UNiagaraDataInterface* CDO = Cast<UNiagaraDataInterface>(FirstDIClass->GetDefaultObject()))
+						if (UNiagaraDataInterface* CDO = Cast<UNiagaraDataInterface>(FirstDIClass->GetDefaultObject()))
 						{
 							TArray<FNiagaraFunctionSignature> FuncSigs;
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 							CDO->GetFunctionSignatures(FuncSigs);
+#else
+							CDO->GetFunctions(FuncSigs);
+#endif
 							for (const FNiagaraFunctionSignature& Cand : FuncSigs)
 							{
 								if (Cand.Name == FName(*DiFuncName))

@@ -1,3 +1,5 @@
+using System.IO;
+using EpicGames.Core;
 using UnrealBuildTool;
 
 public class NiagaraDslToolset : ModuleRules
@@ -6,13 +8,27 @@ public class NiagaraDslToolset : ModuleRules
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		bool bHasGraphDsl = File.Exists(Path.Combine(EngineDirectory, "Plugins", "Experimental", "GraphDsl", "GraphDsl.uplugin"));
+		bool bHasToolsetRegistry = File.Exists(Path.Combine(EngineDirectory, "Plugins", "Experimental", "ToolsetRegistry", "ToolsetRegistry.uplugin"));
+		bool bHasToolsetCore = Directory.Exists(Path.Combine(EngineDirectory, "Source", "Runtime", "ToolsetCore"));
+		bool bUseNativeGraphDsl = bHasGraphDsl && bHasToolsetRegistry && bHasToolsetCore;
+
+		bool bHasNiagaraStateless =
+			File.Exists(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "Niagara", "Classes", "NiagaraEmitterBase.h")) &&
+			File.Exists(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "Niagara", "Public", "Stateless", "NiagaraStatelessDistribution.h"));
+
+		bool bHasNiagaraExternalEdit =
+			File.Exists(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "NiagaraEditor", "Public", "NiagaraExternalSystemEditorUtilities.h"));
+
+		PublicDefinitions.Add("NIAGARA_DSL_USE_NATIVE_GRAPHDSL=" + (bUseNativeGraphDsl ? "1" : "0"));
+		PublicDefinitions.Add("WITH_NIAGARA_STATELESS=" + (bHasNiagaraStateless ? "1" : "0"));
+		PublicDefinitions.Add("WITH_NIAGARA_EXTERNAL_EDIT=" + (bHasNiagaraExternalEdit ? "1" : "0"));
+
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"GraphDsl",
-			"ToolsetRegistry",
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
@@ -29,10 +45,29 @@ public class NiagaraDslToolset : ModuleRules
 			"NiagaraEditor",
 			"NiagaraShader",
 			"Projects",
+			"Sequencer",
 			"Slate",
 			"SlateCore",
-			"ToolsetCore",
 			"UnrealEd",
 		});
+
+		if (bUseNativeGraphDsl)
+		{
+			PublicDependencyModuleNames.AddRange(new string[]
+			{
+				"GraphDsl",
+				"ToolsetRegistry",
+			});
+
+			PrivateDependencyModuleNames.Add("ToolsetCore");
+
+			ConditionalAddModuleDirectory(new DirectoryReference(Path.Combine(PluginDirectory, "Source", "NiagaraDslBackend_UE59")));
+		}
+		else
+		{
+			PrivateDependencyModuleNames.Add("HTTPServer");
+
+			ConditionalAddModuleDirectory(new DirectoryReference(Path.Combine(PluginDirectory, "Source", "NiagaraDslBackend_Compat")));
+		}
 	}
 }

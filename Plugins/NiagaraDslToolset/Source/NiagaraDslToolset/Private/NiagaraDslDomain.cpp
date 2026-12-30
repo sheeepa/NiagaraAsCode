@@ -1,4 +1,5 @@
 #include "NiagaraDslDomain.h"
+#include "NiagaraDslCompat.h"
 
 #include "NiagaraDslDocs.h"
 #include "NiagaraDslErrorCodes.h"
@@ -10,9 +11,12 @@
 #include "NiagaraDslValueCodec.h"
 #include "GraphDsl/GraphDslLowerKit.h"
 #include "GraphDsl/GraphDslSchemaForms.h"
+#include "EdGraphSchema_Niagara.h"
 #include "NiagaraDataInterface.h"
 #include "NiagaraEmitter.h"
+#if WITH_NIAGARA_EXTERNAL_EDIT
 #include "NiagaraExternalSystemEditorUtilities.h"
+#endif
 #include "NiagaraGraph.h"
 #include "NiagaraRendererProperties.h"
 #include "NiagaraScript.h"
@@ -370,7 +374,7 @@ namespace UE::GraphDsl::NiagaraDsl
 		{
 			// Synchronously join any in-flight async compilation worker BEFORE mutating UNiagaraGraph
 			// so worker threads never dereference freed/modified graph nodes during Lower or rollback.
-			if (System->HasActiveCompilations())
+			if (System->HasOutstandingCompilationRequests(/*bIncludingGPUShaders=*/false))
 			{
 				System->WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
 			}
@@ -414,7 +418,7 @@ namespace UE::GraphDsl::NiagaraDsl
 		{
 			if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset))
 			{
-				if (System->HasActiveCompilations())
+				if (System->HasOutstandingCompilationRequests(/*bIncludingGPUShaders=*/false))
 				{
 					System->WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
 				}
@@ -453,7 +457,7 @@ namespace UE::GraphDsl::NiagaraDsl
 			}
 			else
 			{
-				if (System->HasActiveCompilations())
+				if (System->HasOutstandingCompilationRequests(/*bIncludingGPUShaders=*/false))
 				{
 					System->WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
 				}
@@ -494,10 +498,75 @@ namespace UE::GraphDsl::NiagaraDsl
 		}
 
 		// 3. Try Module UNiagaraScript.
+		auto CollectGraphScriptInputs = [](const UNiagaraScript* InScript, TArray<FDslForm>& InDecls, TArray<FString>& DeterminingKeys, TSet<FString>& SeenNames)
+		{
+			const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(InScript->GetLatestSource());
+			const UNiagaraGraph* Graph = Source ? Source->NodeGraph : nullptr;
+			if (!Graph)
+			{
+				return;
+			}
+			for (const FNiagaraVariable& SwitchVar : Graph->FindStaticSwitchInputs())
+			{
+				const FString SwitchName = SwitchVar.GetName().ToString();
+				if (!SeenNames.Contains(SwitchName))
+				{
+					SeenNames.Add(SwitchName);
+					InDecls.Add(Schema::MakeDecl(SwitchName, BuildNiagaraInputTypeForm(SwitchVar.GetType())));
+					DeterminingKeys.Add(SwitchName);
+				}
+			}
+#if !WITH_NIAGARA_EXTERNAL_EDIT
+			const UEdGraphSchema_Niagara* NiagaraSchema = GetDefault<UEdGraphSchema_Niagara>();
+			UClass* MapGetClass = FindObject<UClass>(nullptr, TEXT("/Script/NiagaraEditor.NiagaraNodeParameterMapGet"));
+			for (const UEdGraphNode* Node : Graph->Nodes)
+			{
+				if (!Node || !MapGetClass || !Node->IsA(MapGetClass))
+				{
+					continue;
+				}
+				for (const UEdGraphPin* Pin : Node->Pins)
+				{
+					if (!Pin || Pin->Direction != EGPD_Output)
+					{
+						continue;
+					}
+					const FString PinName = Pin->PinName.ToString();
+					if (!PinName.StartsWith(TEXT("Module.")))
+					{
+						continue;
+					}
+					const FString ShortName = PinName.Mid(7);
+					if (ShortName.IsEmpty() || SeenNames.Contains(ShortName))
+					{
+						continue;
+					}
+					const FNiagaraVariable Var = NiagaraSchema->PinToNiagaraVariable(Pin, /*bNeedsValue=*/false);
+					if (!Var.IsValid())
+					{
+						continue;
+					}
+					SeenNames.Add(ShortName);
+					InDecls.Add(Schema::MakeDecl(ShortName, BuildNiagaraInputTypeForm(Var.GetType())));
+					if (Var.GetType().IsStatic())
+					{
+						DeterminingKeys.Add(ShortName);
+					}
+				}
+			}
+#endif
+		};
+
 		UNiagaraScript* Script = nullptr;
 		FString ModErr;
 		if (Bridge::ResolveScriptAsset(NodeType, ENiagaraScriptUsage::Module, Script, ModErr) && Script)
 		{
+			TArray<FDslForm> InDecls;
+			TArray<FString> DeterminingKeys;
+			TSet<FString> SeenNames;
+			CollectGraphScriptInputs(Script, InDecls, DeterminingKeys, SeenNames);
+
+#if WITH_NIAGARA_EXTERNAL_EDIT
 			FNiagaraExt_ModuleSchema ModSchema;
 			FNiagaraExternalEditContext Context;
 			UNiagaraExternalEditUtilities::GetModuleSchema(Script, ModSchema, Context);
@@ -506,29 +575,6 @@ namespace UE::GraphDsl::NiagaraDsl
 				OutError = FGraphDslError::Make(ErrorCodes::UnknownSchemaTarget, EGraphDslErrorKind::Internal, Context.Errors[0].ToString());
 				return false;
 			}
-
-			TArray<FDslForm> InDecls;
-			TArray<FString> DeterminingKeys;
-			TSet<FString> SeenNames;
-
-			// Include Static Switch inputs (omitted by UNiagaraExternalEditUtilities::GetModuleSchema).
-			if (const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script->GetLatestSource()))
-			{
-				if (const UNiagaraGraph* Graph = Source->NodeGraph)
-				{
-					for (const FNiagaraVariable& SwitchVar : Graph->FindStaticSwitchInputs())
-					{
-						const FString SwitchName = SwitchVar.GetName().ToString();
-						if (!SeenNames.Contains(SwitchName))
-						{
-							SeenNames.Add(SwitchName);
-							InDecls.Add(Schema::MakeDecl(SwitchName, BuildNiagaraInputTypeForm(SwitchVar.GetType())));
-							DeterminingKeys.Add(SwitchName);
-						}
-					}
-				}
-			}
-
 			for (const FNiagaraExt_StackInputSchema& InSchema : ModSchema.Inputs)
 			{
 				const FString Name = InSchema.Name.ToString();
@@ -543,6 +589,7 @@ namespace UE::GraphDsl::NiagaraDsl
 					DeterminingKeys.Add(Name);
 				}
 			}
+#endif
 
 			OutSchema = Schema::MakeNodeSchema(Script->GetPathName(), MoveTemp(InDecls), {}, {}, MoveTemp(DeterminingKeys));
 			return true;
@@ -552,6 +599,12 @@ namespace UE::GraphDsl::NiagaraDsl
 		FString DynErr;
 		if (Bridge::ResolveScriptAsset(NodeType, ENiagaraScriptUsage::DynamicInput, Script, DynErr) && Script)
 		{
+			TArray<FDslForm> InDecls;
+			TArray<FString> DeterminingKeys;
+			TSet<FString> SeenNames;
+			CollectGraphScriptInputs(Script, InDecls, DeterminingKeys, SeenNames);
+
+#if WITH_NIAGARA_EXTERNAL_EDIT
 			FNiagaraExt_DynamicInputSchema DynSchema;
 			FNiagaraExternalEditContext Context;
 			UNiagaraExternalEditUtilities::GetDynamicInputSchema(Script, DynSchema, Context);
@@ -560,28 +613,6 @@ namespace UE::GraphDsl::NiagaraDsl
 				OutError = FGraphDslError::Make(ErrorCodes::UnknownSchemaTarget, EGraphDslErrorKind::Internal, Context.Errors[0].ToString());
 				return false;
 			}
-
-			TArray<FDslForm> InDecls;
-			TArray<FString> DeterminingKeys;
-			TSet<FString> SeenNames;
-
-			if (const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script->GetLatestSource()))
-			{
-				if (const UNiagaraGraph* Graph = Source->NodeGraph)
-				{
-					for (const FNiagaraVariable& SwitchVar : Graph->FindStaticSwitchInputs())
-					{
-						const FString SwitchName = SwitchVar.GetName().ToString();
-						if (!SeenNames.Contains(SwitchName))
-						{
-							SeenNames.Add(SwitchName);
-							InDecls.Add(Schema::MakeDecl(SwitchName, BuildNiagaraInputTypeForm(SwitchVar.GetType())));
-							DeterminingKeys.Add(SwitchName);
-						}
-					}
-				}
-			}
-
 			for (const FNiagaraExt_StackInputSchema& InSchema : DynSchema.Inputs)
 			{
 				const FString Name = InSchema.Name.ToString();
@@ -596,6 +627,7 @@ namespace UE::GraphDsl::NiagaraDsl
 					DeterminingKeys.Add(Name);
 				}
 			}
+#endif
 
 			OutSchema = Schema::MakeNodeSchema(Script->GetPathName(), MoveTemp(InDecls), {}, {}, MoveTemp(DeterminingKeys));
 			return true;

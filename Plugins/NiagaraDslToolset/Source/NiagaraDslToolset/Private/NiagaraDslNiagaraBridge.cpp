@@ -1,4 +1,5 @@
 #include "NiagaraDslNiagaraBridge.h"
+#include "NiagaraDslCompat.h"
 
 #include "GraphDsl/DslNames.h"
 #include "NiagaraDslScratchPad.h"
@@ -13,7 +14,9 @@
 #include "NiagaraEmitterEditorData.h"
 #include "NiagaraEmitterFactoryNew.h"
 #include "NiagaraEmitterHandle.h"
+#if WITH_NIAGARA_EXTERNAL_EDIT
 #include "NiagaraExternalSystemEditorUtilities.h"
+#endif
 #include "NiagaraGraph.h"
 #include "NiagaraNodeAssignment.h"
 #include "NiagaraNodeFunctionCall.h"
@@ -219,7 +222,7 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		: System(&InSystem)
 	{
 		// Drain any active async compilation before initializing a ViewModel over live graphs.
-		if (InSystem.HasActiveCompilations())
+		if (InSystem.HasOutstandingCompilationRequests(/*bIncludingGPUShaders=*/false))
 		{
 			InSystem.WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
 		}
@@ -229,7 +232,10 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		Options.bCanSimulate = false;
 		Options.bCanAutoCompile = false;
 		Options.bIsForDataProcessingOnly = true;
+		Options.MessageLogGuid = FGuid::NewGuid();
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 		Options.bCompileForEdit = false;
+#endif
 
 		TSharedRef<FNiagaraSystemViewModel> VM = MakeShared<FNiagaraSystemViewModel>();
 		VM->Initialize(*System, Options);
@@ -263,7 +269,13 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			{
 				SubObj->ClearFlags(RF_Transactional);
 			}
-		}, EGetObjectsFlags::IncludeNestedObjects);
+		},
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 8)
+		EGetObjectsFlags::IncludeNestedObjects
+#else
+		/*bIncludeNestedObjects=*/true
+#endif
+		);
 
 		if (UNiagaraSystemEditorData* SysEd = Cast<UNiagaraSystemEditorData>(Placeholder->GetEditorData()))
 		{
@@ -278,7 +290,10 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		Options.bCanSimulate = false;
 		Options.bCanAutoCompile = false;
 		Options.bIsForDataProcessingOnly = true;
+		Options.MessageLogGuid = FGuid::NewGuid();
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 		Options.bCompileForEdit = false;
+#endif
 		Options.EditMode = ENiagaraSystemViewModelEditMode::EmitterAsset;
 
 		TSharedRef<FNiagaraSystemViewModel> VM = MakeShared<FNiagaraSystemViewModel>();
@@ -512,7 +527,11 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 
 	bool IsStatelessEmitter(const FNiagaraEmitterHandle& Handle)
 	{
+#if WITH_NIAGARA_STATELESS
 		return Handle.GetEmitterMode() == ENiagaraEmitterMode::Stateless;
+#else
+		return false;
+#endif
 	}
 
 	TSharedPtr<FNiagaraEmitterHandleViewModel> AddEmptyEmitter(
@@ -542,6 +561,7 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		FName DesiredName,
 		FString& OutError)
 	{
+#if WITH_NIAGARA_STATELESS
 		if (!ValidateNewEmitterName(DesiredName.ToString(), OutError))
 		{
 			return nullptr;
@@ -557,6 +577,10 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 
 		NewHandleVM->SetName(DesiredName);
 		return NewHandleVM;
+#else
+		OutError = TEXT("Stateless / Lightweight emitters require Unreal Engine 5.7+.");
+		return nullptr;
+#endif
 	}
 
 	TSharedPtr<FNiagaraEmitterHandleViewModel> AddInheritedEmitter(
@@ -576,11 +600,13 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			OutError = FString::Printf(TEXT("Could not load parent UNiagaraEmitter '%s' for (inherits ...)."), *ParentEmitterPath);
 			return nullptr;
 		}
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 		if (!ParentEmitter->bIsInheritable)
 		{
 			OutError = FString::Printf(TEXT("Parent UNiagaraEmitter '%s' has bIsInheritable=false and cannot be inherited."), *ParentEmitterPath);
 			return nullptr;
 		}
+#endif
 
 		Session.GetSystem().Modify();
 		const FGuid ParentVersion = ParentEmitter->GetExposedVersion().VersionGuid;
@@ -857,7 +883,7 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		Stack.Add(ParentOutput);
 		while (Stack.Num() > 0)
 		{
-			const UNiagaraNode* Cur = Stack.Pop(EAllowShrinking::No);
+			const UNiagaraNode* Cur = Compat::PopNoShrink(Stack);
 			if (!Cur || Visited.Contains(Cur))
 			{
 				continue;
@@ -1621,7 +1647,7 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		constexpr int32 MaxCompilePasses = 4;
 		for (int32 Pass = 0; Pass < MaxCompilePasses; ++Pass)
 		{
-			if (!System.NeedsRequestCompile() && !System.HasActiveCompilations())
+			if (!System.NeedsRequestCompile() && !System.HasOutstandingCompilationRequests(/*bIncludingGPUShaders=*/false))
 			{
 				break;
 			}
@@ -1637,7 +1663,7 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			// Second pass captures GPU shaders enqueued during VM Apply().
 			for (int32 Pass = 0; Pass < MaxCompilePasses; ++Pass)
 			{
-				if (!System.HasOutstandingCompilationRequests(/*bIncludingGPUShaders=*/true) && !System.HasActiveCompilations())
+				if (!System.HasOutstandingCompilationRequests(/*bIncludingGPUShaders=*/true))
 				{
 					break;
 				}
@@ -1789,6 +1815,7 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			return nullptr;
 		}
 
+#if WITH_NIAGARA_EXTERNAL_EDIT
 		FNiagaraExternalEditContext Context;
 		UNiagaraSystem* NewSystem = UNiagaraExternalEditUtilities::CreateNiagaraSystem(
 			AssetName,
@@ -1809,6 +1836,33 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			return nullptr;
 		}
 		return NewSystem;
+#else
+		FString CleanFolder = FolderPath;
+		CleanFolder.RemoveFromEnd(TEXT("/"));
+		const FString PackageName = FString::Printf(TEXT("%s/%s"), *CleanFolder, *AssetName);
+		UPackage* Package = CreatePackage(*PackageName);
+		if (!Package)
+		{
+			OutError = FString::Printf(TEXT("Failed to create package '%s'."), *PackageName);
+			return nullptr;
+		}
+		Package->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+
+		UNiagaraSystem* NewSystem = NewObject<UNiagaraSystem>(Package, UNiagaraSystem::StaticClass(), *AssetName, RF_Public | RF_Standalone | RF_Transactional);
+		if (!NewSystem)
+		{
+			OutError = FString::Printf(TEXT("Failed to allocate UNiagaraSystem '%s'."), *PackageName);
+			return nullptr;
+		}
+		UNiagaraSystemFactoryNew::InitializeSystem(NewSystem, /*bCreateDefaultNodes=*/true);
+		NewSystem->GetStatData().Init();
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 5)
+		Package->SetAssetAccessSpecifier(EAssetAccessSpecifier::Public);
+#endif
+		FAssetRegistryModule::AssetCreated(NewSystem);
+		Package->MarkPackageDirty();
+		return NewSystem;
+#endif
 	}
 
 	UNiagaraEmitter* CreateStandaloneEmitterAsset(
@@ -1836,11 +1890,13 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 				OutError = FString::Printf(TEXT("Could not load parent emitter '%s'."), *ParentEmitterPath);
 				return nullptr;
 			}
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 			if (!ParentEmitter->bIsInheritable)
 			{
 				OutError = FString::Printf(TEXT("Parent emitter '%s' is marked non-inheritable."), *ParentEmitterPath);
 				return nullptr;
 			}
+#endif
 		}
 
 		FString CleanFolder = FolderPath;
@@ -1864,7 +1920,9 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 				RF_Public | RF_Standalone | RF_Transactional);
 			if (NewEmitter)
 			{
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 				NewEmitter->bIsInheritable = true;
+#endif
 				NewEmitter->SetUniqueEmitterName(AssetName);
 #if WITH_EDITORONLY_DATA
 				NewEmitter->TemplateAssetDescription = FText::GetEmpty();
@@ -1878,7 +1936,9 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			if (NewEmitter)
 			{
 				UNiagaraEmitterFactoryNew::InitializeEmitter(NewEmitter, /*bAddDefaultModulesAndRenderers=*/false);
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
 				NewEmitter->bIsInheritable = true;
+#endif
 				NewEmitter->SetUniqueEmitterName(AssetName);
 				if (FVersionedNiagaraEmitterData* Data = NewEmitter->GetLatestEmitterData())
 				{
@@ -1893,7 +1953,9 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			return nullptr;
 		}
 
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 5)
 		Package->SetAssetAccessSpecifier(EAssetAccessSpecifier::Public);
+#endif
 		FAssetRegistryModule::AssetCreated(NewEmitter);
 		Package->MarkPackageDirty();
 		return NewEmitter;
@@ -1995,7 +2057,9 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		NewScript->SetLatestSource(Source);
 		Graph->NotifyGraphChanged();
 
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 5)
 		Package->SetAssetAccessSpecifier(EAssetAccessSpecifier::Public);
+#endif
 		FAssetRegistryModule::AssetCreated(NewScript);
 		Package->MarkPackageDirty();
 		NewScript->RequestCompile(NewScript->GetExposedVersion().VersionGuid, /*bForceCompile=*/false);
