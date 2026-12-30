@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -2357,6 +2358,238 @@ TestGrid.GetNumCells(W, H);
 
 		FGraphDslReadResult ModR2 = UNiagaraDslToolset::Read(DstModPath, TEXT(""));
 		TestEqual(TEXT("Rebuilt standalone script must match scrambled source byte-for-byte"), ModR2.Dsl, RebuiltModDsl);
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase10SubScopesOutlineAndSaveTest,
+		"NiagaraDsl.Phase10_SubScopesOutlineAndSilentBatchSave",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase10SubScopesOutlineAndSaveTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Short);
+		const FString Folder = TEXT("/Game/Tests");
+		const FString SysName = FString::Printf(TEXT("NS_P10_Large_%s"), *Suffix);
+		const FString ScriptName = FString::Printf(TEXT("NM_P10_Mod_%s"), *Suffix);
+
+		const FString SysPath = UNiagaraDslToolset::CreateSystem(SysName, Folder);
+		const FString ScriptPath = UNiagaraDslToolset::CreateScript(ScriptName, Folder, TEXT("Module"));
+		if (!TestFalse(TEXT("CreateSystem must succeed"), SysPath.IsEmpty())
+			|| !TestFalse(TEXT("CreateScript must succeed"), ScriptPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		// Build a long valid inline HLSL expression (>600 chars) to test outline truncation & sub-scope isolation.
+		FString LongHlslExpr = TEXT("clamp(1.0");
+		for (int32 k = 1; k <= 24; ++k)
+		{
+			LongHlslExpr += FString::Printf(TEXT(" + 0.001 * sin(Particles.NormalizedAge * %d.0 + User.Scale)"), k);
+		}
+		LongHlslExpr += TEXT(", 0.25, 4.0)");
+		TestTrue(TEXT("LongHlslExpr must exceed 600 chars"), LongHlslExpr.Len() > 600);
+
+		const FString LargeDsl = FString::Printf(TEXT(R"NDSL(
+(system `$system`
+  (settings :`WarmupTime` 0.5)
+  (user-vars
+    (var `User.Scale` :type "Float" :default 1.0)
+    (var `User.Rate` :type "Float" :default 20.0))
+  (stage `SystemUpdate`
+    (module `SystemState` :script "/Niagara/Modules/System/SystemState.SystemState")))
+
+(emitter `Fluid`
+  (settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")
+  (stage `EmitterUpdate`
+    (module `EmitterState` :script "/Niagara/Modules/Emitter/EmitterState.EmitterState" :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` (link `User.Rate`)))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime` (hlsl "%s")))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `Drag` :`Drag` 0.5)
+    (module `SolveForcesAndVelocity`))
+  (sim-stage `10_ParticleStep` :`IterationSource` "Particles" :`NumIterations` 4
+    (set-params
+      (set `Transient.StepA` :type "Float" :value 1.0)))
+  (sim-stage `20_PostStep` :`IterationSource` "Particles" :`NumIterations` 2
+    (set-params
+      (set `Transient.StepB` :type "Float" :value 2.0)))
+  (renderer `NiagaraSpriteRendererProperties_0` :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial")
+  (renderer `NiagaraLightRendererProperties_1` :class "NiagaraLightRendererProperties"))
+)NDSL"), *LongHlslExpr);
+
+		FGraphDslWriteResult InitW = UNiagaraDslToolset::Write(SysPath, LargeDsl, TEXT(""), /*bSave=*/false);
+		if (!TestFalse(TEXT("Initial Write must succeed"), InitW.Revision.IsEmpty()))
+		{
+			return false;
+		}
+
+		// 1. ReadOutline: truncates long HLSL while returning the REAL canonical Revision usable directly by Edit().
+		FGraphDslReadResult FullEmitterRead = UNiagaraDslToolset::Read(SysPath, TEXT("emitter/Fluid"));
+		FGraphDslReadResult OutlineEmitter = UNiagaraDslToolset::ReadOutline(SysPath, TEXT("emitter/Fluid"), /*MaxStringChars=*/80);
+		TestEqual(TEXT("ReadOutline Revision must match exact full Read Revision"), OutlineEmitter.Revision, FullEmitterRead.Revision);
+		TestTrue(TEXT("ReadOutline must contain [OUTLINE] header"), OutlineEmitter.Dsl.Contains(TEXT("[OUTLINE]")));
+		TestTrue(TEXT("ReadOutline must truncate long HLSL string"), OutlineEmitter.Dsl.Contains(TEXT("chars total")));
+		TestTrue(TEXT("ReadOutline must be significantly smaller than full Read"), OutlineEmitter.Dsl.Len() < FullEmitterRead.Dsl.Len());
+
+		FGraphDslReadResult SkeletonRead = UNiagaraDslToolset::ReadOutline(SysPath, TEXT(""), /*MaxStringChars=*/0);
+		TestTrue(TEXT("Skeleton mode (MaxStringChars=0) must omit HLSL body"), SkeletonRead.Dsl.Contains(TEXT("chars omitted")));
+
+		// Re-establish emitter/Fluid outline session and call Edit() DIRECTLY using Outline's Revision without full Read!
+		OutlineEmitter = UNiagaraDslToolset::ReadOutline(SysPath, TEXT("emitter/Fluid"), /*MaxStringChars=*/80);
+		FGraphDslTextReplacement DirectOutlineEdit;
+		DirectOutlineEdit.OldString = TEXT(":`Drag` 0.5");
+		DirectOutlineEdit.NewString = TEXT(":`Drag` 1.25");
+		FGraphDslWriteResult DirectEditRes = UNiagaraDslToolset::Edit(SysPath, { DirectOutlineEdit }, OutlineEmitter.Revision, TEXT("emitter/Fluid"), /*bSave=*/false);
+		TestFalse(TEXT("Edit using ReadOutline Revision must succeed directly"), DirectEditRes.Revision.IsEmpty());
+
+		FGraphDslReadResult VerifyLongIntact = UNiagaraDslToolset::Read(SysPath, TEXT("emitter/Fluid"));
+		TestTrue(TEXT("Direct outline Edit must update Drag to 1.25"), VerifyLongIntact.Dsl.Contains(TEXT(":`Drag` 1.25")));
+		TestTrue(TEXT("Direct outline Edit must preserve full untruncated 600+ char HLSL"), VerifyLongIntact.Dsl.Contains(LongHlslExpr));
+
+		// 2. Fine-grained sub-scopes: Read + Edit without loading or touching sibling stages / long HLSL.
+		// 2A. Smart fallback: emitter/Fluid/stage/10_ParticleStep resolves GPU Simulation Stage 10_ParticleStep!
+		FGraphDslReadResult SimViaStage = UNiagaraDslToolset::Read(SysPath, TEXT("emitter/Fluid/stage/10_ParticleStep"));
+		TestFalse(TEXT("Sub-scope emitter/Fluid/stage/10_ParticleStep must return valid Revision"), SimViaStage.Revision.IsEmpty());
+		TestTrue(TEXT("Sub-scope must include sim-stage 10_ParticleStep"), SimViaStage.Dsl.Contains(TEXT("(sim-stage `10_ParticleStep`")));
+		TestFalse(TEXT("Sub-scope must NOT include sibling 20_PostStep"), SimViaStage.Dsl.Contains(TEXT("20_PostStep")));
+		TestFalse(TEXT("Sub-scope must NOT include long HLSL from ParticleSpawn"), SimViaStage.Dsl.Contains(TEXT("sin(Particles.NormalizedAge")));
+
+		FGraphDslTextReplacement EditSim10;
+		EditSim10.OldString = TEXT(":`NumIterations` 4");
+		EditSim10.NewString = TEXT(":`NumIterations` 3");
+		FGraphDslWriteResult WSim10 = UNiagaraDslToolset::Edit(SysPath, { EditSim10 }, SimViaStage.Revision, TEXT("emitter/Fluid/stage/10_ParticleStep"), /*bSave=*/false);
+		TestFalse(TEXT("Edit on emitter/Fluid/stage/10_ParticleStep must succeed"), WSim10.Revision.IsEmpty());
+
+		// 2B. Explicit sim-stage scope: emitter/Fluid/sim-stage/20_PostStep
+		FGraphDslReadResult Sim20Read = UNiagaraDslToolset::Read(SysPath, TEXT("emitter/Fluid/sim-stage/20_PostStep"));
+		TestTrue(TEXT("Explicit sim-stage scope must include 20_PostStep"), Sim20Read.Dsl.Contains(TEXT("(sim-stage `20_PostStep`")));
+		FGraphDslTextReplacement EditSim20;
+		EditSim20.OldString = TEXT(":`NumIterations` 2");
+		EditSim20.NewString = TEXT(":`NumIterations` 5");
+		FGraphDslWriteResult WSim20 = UNiagaraDslToolset::Edit(SysPath, { EditSim20 }, Sim20Read.Revision, TEXT("emitter/Fluid/sim-stage/20_PostStep"), /*bSave=*/false);
+		TestFalse(TEXT("Edit on emitter/Fluid/sim-stage/20_PostStep must succeed"), WSim20.Revision.IsEmpty());
+
+		// 2C. Standard stage scope: emitter/Fluid/stage/ParticleUpdate
+		FGraphDslReadResult PuRead = UNiagaraDslToolset::Read(SysPath, TEXT("emitter/Fluid/stage/ParticleUpdate"));
+		TestTrue(TEXT("Stage scope ParticleUpdate must include Drag"), PuRead.Dsl.Contains(TEXT(":`Drag` 1.25")));
+		TestFalse(TEXT("Stage scope ParticleUpdate must NOT include ParticleSpawn HLSL"), PuRead.Dsl.Contains(TEXT("sin(Particles.NormalizedAge")));
+		FGraphDslTextReplacement EditPu;
+		EditPu.OldString = TEXT(":`Drag` 1.25");
+		EditPu.NewString = TEXT(":`Drag` 2.0");
+		FGraphDslWriteResult WPu = UNiagaraDslToolset::Edit(SysPath, { EditPu }, PuRead.Revision, TEXT("emitter/Fluid/stage/ParticleUpdate"), /*bSave=*/false);
+		TestFalse(TEXT("Edit on emitter/Fluid/stage/ParticleUpdate must succeed"), WPu.Revision.IsEmpty());
+
+		// 2D. Renderer sub-scope: emitter/Fluid/renderer/NiagaraSpriteRendererProperties_0
+		FGraphDslReadResult RendRead = UNiagaraDslToolset::Read(SysPath, TEXT("emitter/Fluid/renderer/NiagaraSpriteRendererProperties_0"));
+		TestTrue(TEXT("Renderer scope must include SpriteRenderer"), RendRead.Dsl.Contains(TEXT("NiagaraSpriteRendererProperties_0")));
+		TestFalse(TEXT("Renderer scope must NOT include LightRenderer"), RendRead.Dsl.Contains(TEXT("NiagaraLightRendererProperties_1")));
+		FGraphDslTextReplacement EditRend;
+		EditRend.OldString = TEXT(":class \"NiagaraSpriteRendererProperties\"");
+		EditRend.NewString = TEXT(":class \"NiagaraSpriteRendererProperties\" :enabled false");
+		FGraphDslWriteResult WRend = UNiagaraDslToolset::Edit(SysPath, { EditRend }, RendRead.Revision, TEXT("emitter/Fluid/renderer/NiagaraSpriteRendererProperties_0"), /*bSave=*/false);
+		TestFalse(TEXT("Edit on renderer sub-scope must succeed"), WRend.Revision.IsEmpty());
+
+		// 2E. Emitter settings sub-scope: emitter/Fluid/settings
+		FGraphDslReadResult EmSetRead = UNiagaraDslToolset::Read(SysPath, TEXT("emitter/Fluid/settings"));
+		TestTrue(TEXT("Emitter settings scope must contain SimTarget"), EmSetRead.Dsl.Contains(TEXT(":`SimTarget`")));
+		FGraphDslTextReplacement EditEmSet;
+		EditEmSet.OldString = TEXT(":`SimTarget`");
+		EditEmSet.NewString = TEXT(":`bLocalSpace` true :`SimTarget`");
+		FGraphDslWriteResult WEmSet = UNiagaraDslToolset::Edit(SysPath, { EditEmSet }, EmSetRead.Revision, TEXT("emitter/Fluid/settings"), /*bSave=*/false);
+		TestFalse(TEXT("Edit on emitter/Fluid/settings must succeed"), WEmSet.Revision.IsEmpty());
+
+		// 2F. System sub-scopes: system/user-vars and system/settings
+		FGraphDslReadResult UvRead = UNiagaraDslToolset::Read(SysPath, TEXT("system/user-vars"));
+		TestTrue(TEXT("system/user-vars must include User.Scale"), UvRead.Dsl.Contains(TEXT("`User.Scale`")));
+		TestFalse(TEXT("system/user-vars must NOT include WarmupTime"), UvRead.Dsl.Contains(TEXT("WarmupTime")));
+		FGraphDslTextReplacement EditUv;
+		EditUv.OldString = TEXT(":default 1.0");
+		EditUv.NewString = TEXT(":default 4.5");
+		FGraphDslWriteResult WUv = UNiagaraDslToolset::Edit(SysPath, { EditUv }, UvRead.Revision, TEXT("system/user-vars"), /*bSave=*/false);
+		TestFalse(TEXT("Edit on system/user-vars must succeed"), WUv.Revision.IsEmpty());
+
+		FGraphDslReadResult SysSetRead = UNiagaraDslToolset::Read(SysPath, TEXT("system/settings"));
+		TestTrue(TEXT("system/settings must include WarmupTime"), SysSetRead.Dsl.Contains(TEXT(":`WarmupTime` 0.5")));
+		FGraphDslTextReplacement EditSysSet;
+		EditSysSet.OldString = TEXT(":`WarmupTime` 0.5");
+		EditSysSet.NewString = TEXT(":`WarmupTime` 1.5");
+		// Exercise bSave=true directly on Edit!
+		FGraphDslWriteResult WSysSet = UNiagaraDslToolset::Edit(SysPath, { EditSysSet }, SysSetRead.Revision, TEXT("system/settings"), /*bSave=*/true);
+		TestFalse(TEXT("Edit on system/settings with bSave=true must succeed"), WSysSet.Revision.IsEmpty());
+		for (const FString& W : WSysSet.Warnings)
+		{
+			TestFalse(FString::Printf(TEXT("bSave=true must not report save failure: %s"), *W), W.Contains(TEXT("[save-failed]")));
+		}
+
+		// Confirm ALL sub-scope edits stuck AND zero sibling data was lost!
+		FGraphDslReadResult FinalFull = UNiagaraDslToolset::Read(SysPath, TEXT(""));
+		TestTrue(TEXT("Full check: WarmupTime updated to 1.5"), FinalFull.Dsl.Contains(TEXT(":`WarmupTime` 1.5")));
+		TestTrue(TEXT("Full check: User.Scale updated to 4.5"), FinalFull.Dsl.Contains(TEXT(":default 4.5")));
+		TestTrue(TEXT("Full check: bLocalSpace updated to true"), FinalFull.Dsl.Contains(TEXT(":`bLocalSpace` true")));
+		TestTrue(TEXT("Full check: Drag updated to 2.0"), FinalFull.Dsl.Contains(TEXT(":`Drag` 2.0")));
+		TestTrue(TEXT("Full check: 10_ParticleStep NumIterations updated to 3"), FinalFull.Dsl.Contains(TEXT("(sim-stage `10_ParticleStep` :`NumIterations` 3")));
+		TestTrue(TEXT("Full check: 20_PostStep NumIterations updated to 5"), FinalFull.Dsl.Contains(TEXT("(sim-stage `20_PostStep` :`NumIterations` 5")));
+		TestTrue(TEXT("Full check: SpriteRenderer disabled"), FinalFull.Dsl.Contains(TEXT(":class \"NiagaraSpriteRendererProperties\" :enabled false")));
+		TestTrue(TEXT("Full check: LightRenderer preserved untouched"), FinalFull.Dsl.Contains(TEXT("NiagaraLightRendererProperties_1")));
+		TestTrue(TEXT("Full check: Long HLSL preserved byte-for-byte"), FinalFull.Dsl.Contains(LongHlslExpr));
+
+		// 3. Verify bSave cleared dirty flag & wrote .uasset to disk, then test batch SaveAssets (explicit + auto-dirty)!
+		UNiagaraSystem* SysObj = LoadObject<UNiagaraSystem>(nullptr, *SysPath);
+		UNiagaraScript* ScriptObj = LoadObject<UNiagaraScript>(nullptr, *ScriptPath);
+		if (!TestNotNull(TEXT("SysObj must load"), SysObj) || !TestNotNull(TEXT("ScriptObj must load"), ScriptObj))
+		{
+			return false;
+		}
+		TestFalse(TEXT("SysObj package must be clean after Edit(..., bSave=true)"), SysObj->GetOutermost()->IsDirty());
+
+		const FString ModDsl = FString::Printf(TEXT(R"NDSL(
+(script `%s` :usage "Module"
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `set_1` (`MapSet` :in `in_1` (pin `Particles.P10Val` :type "Float" :value 9.0)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
+)NDSL"), *ScriptName);
+		FGraphDslWriteResult WMod = UNiagaraDslToolset::Write(ScriptPath, ModDsl, TEXT(""), /*bSave=*/false);
+		TestFalse(TEXT("Write standalone script must succeed"), WMod.Revision.IsEmpty());
+		TestTrue(TEXT("ScriptObj must be dirty before SaveAssets"), ScriptObj->GetOutermost()->IsDirty());
+
+		// Also mark SysObj dirty via a quick Write(bSave=false) and batch-save both with .ndsl export.
+		SysObj->GetOutermost()->SetDirtyFlag(true);
+		FNiagaraDslSaveResult BatchRes = UNiagaraDslToolset::SaveAssets({ SysPath, ScriptPath }, /*bExportDsl=*/true);
+		TestTrue(FString::Printf(TEXT("SaveAssets explicit batch must succeed (Errors: %s)"), *FString::Join(BatchRes.Errors, TEXT("; "))), BatchRes.bSuccess);
+		TestEqual(TEXT("SaveAssets must save both assets"), BatchRes.SavedCount, 2);
+		TestEqual(TEXT("SaveAssets must export both .ndsl mirrors"), BatchRes.ExportedDslFiles.Num(), 2);
+		TestFalse(TEXT("SysObj must be clean after SaveAssets"), SysObj->GetOutermost()->IsDirty());
+		TestFalse(TEXT("ScriptObj must be clean after SaveAssets"), ScriptObj->GetOutermost()->IsDirty());
+
+		FString SysUassetFile, ScriptUassetFile;
+		FPackageName::TryConvertLongPackageNameToFilename(SysObj->GetOutermost()->GetName(), SysUassetFile, FPackageName::GetAssetPackageExtension());
+		FPackageName::TryConvertLongPackageNameToFilename(ScriptObj->GetOutermost()->GetName(), ScriptUassetFile, FPackageName::GetAssetPackageExtension());
+		TestTrue(TEXT("Saved system .uasset must exist on disk"), IFileManager::Get().FileExists(*SysUassetFile));
+		TestTrue(TEXT("Saved script .uasset must exist on disk"), IFileManager::Get().FileExists(*ScriptUassetFile));
+		for (const FString& DslFile : BatchRes.ExportedDslFiles)
+		{
+			TestTrue(FString::Printf(TEXT("Exported .ndsl file must exist on disk: %s"), *DslFile), IFileManager::Get().FileExists(*DslFile));
+		}
+
+		// Test empty AssetPaths = auto-discover & save ALL dirty loaded Niagara assets.
+		ScriptObj->GetOutermost()->SetDirtyFlag(true);
+		FNiagaraDslSaveResult AutoDirtyRes = UNiagaraDslToolset::SaveAssets({}, /*bExportDsl=*/false);
+		TestTrue(FString::Printf(TEXT("SaveAssets({}) auto-dirty must succeed (Errors: %s)"), *FString::Join(AutoDirtyRes.Errors, TEXT("; "))), AutoDirtyRes.bSuccess);
+		TestTrue(TEXT("Auto-dirty SaveAssets must include ScriptPath"), AutoDirtyRes.SavedAssets.Contains(ScriptPath));
+		TestFalse(TEXT("ScriptObj must be clean after auto-dirty SaveAssets"), ScriptObj->GetOutermost()->IsDirty());
+
+		// Clean up generated test files on disk so project Content/Tests & NiagaraDsl/Tests remain clean.
+		IFileManager::Get().Delete(*SysUassetFile, false, true, true);
+		IFileManager::Get().Delete(*ScriptUassetFile, false, true, true);
+		for (const FString& DslFile : BatchRes.ExportedDslFiles)
+		{
+			IFileManager::Get().Delete(*DslFile, false, true, true);
+		}
 
 		return true;
 	}

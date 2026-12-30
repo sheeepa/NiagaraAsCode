@@ -12,11 +12,16 @@ Complete dialect reference verified across UE 5.3–5.9+ `NiagaraDslToolset`.
 - **Meta keywords (`:!`)**: Never invent custom `:!` keys. The **only** supported `:!` form is top-level deletion tombstones:
   - `(emitter `OldEmitter` :!delete)`
   - `(scratch-pad `OldScript` :!delete)`
-- **Scope strings**:
+- **Scope strings** (all support `Read`, `ReadOutline`, `Write`, and `Edit`):
   - `""` — whole asset (`$system` + all `scratch-pad`s + all `emitter`s; or whole standalone emitter/script)
-  - `"system"` — `(system `$system` ...)` only
-  - `"emitter/<Name>"` — single emitter (backtick-quote segment if it contains spaces or `/`)
+  - `"system"` / `"system/settings"` / `"system/user-vars"` / `"system/stage/<SystemSpawn|SystemUpdate>"`
   - `"scratch-pad/<Name>"` — single embedded scratch-pad script
+  - `"emitter/<Name>"` — whole emitter (backtick-quote any segment containing spaces or `/`)
+  - `"emitter/<Name>/settings"` — emitter settings only (non-destructive)
+  - `"emitter/<Name>/stage/<StageOrSimStage>"` — single standard stage (`EmitterSpawn`/`EmitterUpdate`/`ParticleSpawn`/`ParticleUpdate`) **or smart fallback to a matching Simulation Stage / Event Handler**
+  - `"emitter/<Name>/sim-stage/<SimStageName>"` — single GPU Simulation Stage (non-destructive)
+  - `"emitter/<Name>/event-handler/<EventHandler_N>"` — single Event Handler (non-destructive)
+  - `"emitter/<Name>/renderer/<RendererName>"` — single Renderer, e.g. `NiagaraSpriteRendererProperties_0` (non-destructive)
 
 ---
 

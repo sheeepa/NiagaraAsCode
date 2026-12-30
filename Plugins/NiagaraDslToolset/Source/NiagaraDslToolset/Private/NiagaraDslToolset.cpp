@@ -8,6 +8,7 @@
 #include "NiagaraDslNiagaraBridge.h"
 #include "NiagaraDslScratchPad.h"
 #include "NiagaraDslSupportAssets.h"
+#include "GraphDsl/DslFormatter.h"
 #include "GraphDsl/DslParser.h"
 #include "GraphDsl/DslTextEdits.h"
 #include "GraphDsl/GraphDslDocs.h"
@@ -57,6 +58,152 @@ namespace
 	UE::GraphDsl::NiagaraDsl::FNiagaraDslDomain& NiagaraDomain()
 	{
 		return UE::GraphDsl::NiagaraDsl::FNiagaraDslDomain::Get();
+	}
+
+	bool IsSubDocumentScope(const FString& Scope)
+	{
+		if (Scope.IsEmpty())
+		{
+			return false;
+		}
+		TArray<FString> Segments;
+		if (!UE::GraphDsl::NiagaraDsl::Bridge::SplitScopeSegments(Scope, Segments))
+		{
+			return false;
+		}
+		if (Segments.Num() >= 2 && Segments[0].Equals(TEXT("system"), ESearchCase::IgnoreCase))
+		{
+			return true;
+		}
+		if (Segments.Num() >= 3 && Segments[0].Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
+		{
+			return true;
+		}
+		if (Segments.Num() >= 1 && (Segments[0].Equals(TEXT("settings"), ESearchCase::IgnoreCase)
+			|| Segments[0].Equals(TEXT("stage"), ESearchCase::IgnoreCase)
+			|| Segments[0].Equals(TEXT("sim-stage"), ESearchCase::IgnoreCase)
+			|| Segments[0].Equals(TEXT("event-handler"), ESearchCase::IgnoreCase)
+			|| Segments[0].Equals(TEXT("renderer"), ESearchCase::IgnoreCase)))
+		{
+			return true;
+		}
+		return false;
+	}
+
+	FString FormatOutlineDocument(const TArray<UE::GraphDsl::FDslForm>& Forms)
+	{
+		using namespace UE::GraphDsl;
+#if NIAGARA_DSL_USE_NATIVE_GRAPHDSL
+		TSet<FDslName> BlockHeads;
+		for (const FString& Head : NiagaraDomain().GetInfo().DisplayBlockHeads)
+		{
+			BlockHeads.Add(FDslName(Head));
+		}
+		return FDslFormatter::Format(Forms, BlockHeads.IsEmpty() ? nullptr : &BlockHeads);
+#else
+		FDslFormatOptions Opts;
+		Opts.DisplayBlockHeads = NiagaraDomain().GetInfo().DisplayBlockHeads;
+		return FormatDslDocument(Forms, Opts);
+#endif
+	}
+
+	void TruncateOutlineFormsRecursive(
+		TArray<UE::GraphDsl::FDslForm>& Forms,
+		int32 MaxStringChars,
+		int32& OutTruncatedCount,
+		bool bInsideHlslOrCode = false)
+	{
+		using namespace UE::GraphDsl;
+		const bool bSkeletonMode = (MaxStringChars <= 0);
+		const int32 EffectiveLimit = bSkeletonMode ? 64 : FMath::Max(16, MaxStringChars);
+
+		for (FDslForm& Form : Forms)
+		{
+			if (Form.Kind == EDslFormKind::String)
+			{
+				const int32 OrigLen = Form.StringValue.Len();
+				if (bSkeletonMode && bInsideHlslOrCode && OrigLen > 0)
+				{
+					Form.StringValue = FString::Printf(TEXT("<%d chars omitted; use narrower Scope or Read()>"), OrigLen);
+					++OutTruncatedCount;
+				}
+				else if (OrigLen > EffectiveLimit)
+				{
+					FString Preview = Form.StringValue.Left(EffectiveLimit);
+					Preview.ReplaceInline(TEXT("\r\n"), TEXT(" "));
+					Preview.ReplaceInline(TEXT("\n"), TEXT(" "));
+					Preview.ReplaceInline(TEXT("\t"), TEXT(" "));
+					Form.StringValue = FString::Printf(TEXT("%s... <%d chars total; use narrower Scope or Read()>"), *Preview, OrigLen);
+					++OutTruncatedCount;
+				}
+				continue;
+			}
+
+			if (Form.Kind != EDslFormKind::List || Form.Items.IsEmpty())
+			{
+				continue;
+			}
+
+			const FString Head = Form.Head();
+			if (bSkeletonMode && (Head.Equals(TEXT("curve"), ESearchCase::CaseSensitive) || Head.Equals(TEXT("color-curve"), ESearchCase::CaseSensitive)))
+			{
+				// Keep header keywords plus first/last key tuples when a curve has > 4 key tuples.
+				int32 FirstTupleIdx = 1;
+				while (FirstTupleIdx < Form.Items.Num() && Form.Items[FirstTupleIdx].IsKeyword())
+				{
+					FirstTupleIdx += 2;
+				}
+				const int32 NumKeys = Form.Items.Num() - FirstTupleIdx;
+				if (NumKeys > 4)
+				{
+					TArray<FDslForm> Compact;
+					for (int32 i = 0; i < FirstTupleIdx; ++i)
+					{
+						Compact.Add(MoveTemp(Form.Items[i]));
+					}
+					Compact.Add(MoveTemp(Form.Items[FirstTupleIdx]));
+					Compact.Add(FDslForm::MakeString(FString::Printf(TEXT("... %d keys omitted ..."), NumKeys - 2)));
+					Compact.Add(MoveTemp(Form.Items.Last()));
+					Form.Items = MoveTemp(Compact);
+					++OutTruncatedCount;
+					continue;
+				}
+			}
+
+			const bool bIsHlslForm = Head.Equals(TEXT("hlsl"), ESearchCase::CaseSensitive);
+			for (int32 i = 0; i < Form.Items.Num(); ++i)
+			{
+				bool bChildIsCode = bIsHlslForm && (i == 1);
+				if (!bChildIsCode && i > 0 && Form.Items[i - 1].IsKeyword()
+					&& Form.Items[i - 1].KeywordBody().Equals(TEXT("code"), ESearchCase::CaseSensitive))
+				{
+					bChildIsCode = true;
+				}
+				TArray<FDslForm> Single;
+				Single.Add(MoveTemp(Form.Items[i]));
+				TruncateOutlineFormsRecursive(Single, MaxStringChars, OutTruncatedCount, bChildIsCode);
+				Form.Items[i] = MoveTemp(Single[0]);
+			}
+		}
+	}
+
+	void MaybeAutoSaveAfterWrite(const FString& AssetPath, bool bSave, FGraphDslWriteResult& InOutResult)
+	{
+		if (!bSave || InOutResult.Revision.IsEmpty())
+		{
+			return;
+		}
+		FString SavedAsset, ExportedDsl, SaveErr;
+		if (!UE::GraphDsl::NiagaraDsl::FNiagaraDslDiskSync::Get().SaveAssetSilently(
+			AssetPath,
+			/*bExportDsl=*/true,
+			/*bRespectAutoExportSettings=*/true,
+			SavedAsset,
+			ExportedDsl,
+			SaveErr))
+		{
+			InOutResult.Warnings.Add(FString::Printf(TEXT("[save-failed] Asset updated in memory, but bSave failed: %s"), *SaveErr));
+		}
 	}
 
 	// Works around UE 5.9 GraphDslDiffPlanner.cpp:444 dropping top-level container `;` comment-only edits
@@ -413,7 +560,54 @@ FGraphDslReadResult UNiagaraDslToolset::Read(const FString& AssetPath, const FSt
 	return Out;
 }
 
-FGraphDslWriteResult UNiagaraDslToolset::Write(const FString& AssetPath, const FString& Dsl, const FString& Scope)
+FGraphDslReadResult UNiagaraDslToolset::ReadOutline(const FString& AssetPath, const FString& Scope, int32 MaxStringChars)
+{
+	using namespace UE::GraphDsl;
+
+	// Run real Read() first so GraphDslService records the full untruncated BaselineText session
+	// and computes the exact canonical Revision token usable directly by Edit().
+	TValueOrError<FGraphDslResult, FGraphDslError> Result =
+		FGraphDslService::Get().Read(NiagaraDomain(), AssetPath, Scope, /*bIncludePositions=*/false);
+	if (Result.HasError())
+	{
+		const FString ErrStr = Result.GetError().FormatForModel();
+		UE_LOG(LogNiagaraDsl, Warning, TEXT("NiagaraDslToolset::ReadOutline failed: %s"), *ErrStr);
+		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(ErrStr);
+		return FGraphDslReadResult();
+	}
+
+	FGraphDslResult CoreResult = Result.StealValue();
+	const int32 FullChars = CoreResult.Dsl.Len();
+
+	FGraphDslReadResult Out;
+	Out.Revision = MoveTemp(CoreResult.Revision);
+
+	TValueOrError<TArray<FDslForm>, FDslParseError> Parsed = FDslParser::Parse(CoreResult.Dsl);
+	if (Parsed.HasError())
+	{
+		Out.Dsl = MoveTemp(CoreResult.Dsl);
+		return Out;
+	}
+
+	TArray<FDslForm> OutlineForms = Parsed.StealValue();
+	int32 TruncatedCount = 0;
+	TruncateOutlineFormsRecursive(OutlineForms, MaxStringChars, TruncatedCount);
+
+	const FString Body = FormatOutlineDocument(OutlineForms);
+	const FString Header = FString::Printf(
+		TEXT("; [OUTLINE] %d item(s) truncated (full=%d chars, outline=%d chars, maxStringChars=%d).\n"
+		     "; Revision matches full canonical Scope: call Edit() directly on non-truncated lines, or Read() with narrower scope\n"
+		     "; (e.g. \"emitter/<Name>/stage/<StageOrSimStage>\", \"emitter/<Name>/sim-stage/<Name>\", \"emitter/<Name>/renderer/<Name>\", \"system/user-vars\").\n"),
+		TruncatedCount,
+		FullChars,
+		Body.Len(),
+		MaxStringChars);
+
+	Out.Dsl = Header + Body;
+	return Out;
+}
+
+FGraphDslWriteResult UNiagaraDslToolset::Write(const FString& AssetPath, const FString& Dsl, const FString& Scope, bool bSave)
 {
 	using namespace UE::GraphDsl;
 
@@ -426,7 +620,7 @@ FGraphDslWriteResult UNiagaraDslToolset::Write(const FString& AssetPath, const F
 		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(ErrStr);
 		return FGraphDslWriteResult();
 	}
-	if (!Result.GetValue().bDslMatchesInput && SyncDroppedTopLevelComments(AssetPath, Dsl, Result.GetValue().Dsl))
+	if (!IsSubDocumentScope(Scope) && !Result.GetValue().bDslMatchesInput && SyncDroppedTopLevelComments(AssetPath, Dsl, Result.GetValue().Dsl))
 	{
 		TValueOrError<FGraphDslResult, FGraphDslError> Refreshed =
 			FGraphDslService::Get().Read(NiagaraDomain(), AssetPath, Scope, /*bIncludePositions=*/false);
@@ -435,17 +629,22 @@ FGraphDslWriteResult UNiagaraDslToolset::Write(const FString& AssetPath, const F
 			FGraphDslResult Val = Refreshed.StealValue();
 			Val.bDslMatchesInput = Val.Dsl.Equals(Dsl, ESearchCase::CaseSensitive);
 			Val.Warnings = Result.GetValue().Warnings;
-			return ToWriteResult(MoveTemp(Val));
+			FGraphDslWriteResult Out = ToWriteResult(MoveTemp(Val));
+			MaybeAutoSaveAfterWrite(AssetPath, bSave, Out);
+			return Out;
 		}
 	}
-	return ToWriteResult(Result.StealValue());
+	FGraphDslWriteResult Out = ToWriteResult(Result.StealValue());
+	MaybeAutoSaveAfterWrite(AssetPath, bSave, Out);
+	return Out;
 }
 
 FGraphDslWriteResult UNiagaraDslToolset::Edit(
 	const FString& AssetPath,
 	const TArray<FGraphDslTextReplacement>& Edits,
 	const FString& Revision,
-	const FString& Scope)
+	const FString& Scope,
+	bool bSave)
 {
 	using namespace UE::GraphDsl;
 
@@ -461,7 +660,7 @@ FGraphDslWriteResult UNiagaraDslToolset::Edit(
 	}
 
 	// Work around UE 5.9 GraphDslDiffPlanner.cpp:444 dropping top-level container `;` comment-only edits.
-	if (!Result.GetValue().bDslMatchesInput)
+	if (!IsSubDocumentScope(Scope) && !Result.GetValue().bDslMatchesInput)
 	{
 		TValueOrError<FString, FDslTextEditError> RetryPatched = ApplyTextEdits(Result.GetValue().Dsl, CoreEdits);
 		if (!RetryPatched.HasError() && SyncDroppedTopLevelComments(AssetPath, RetryPatched.GetValue(), Result.GetValue().Dsl))
@@ -473,11 +672,15 @@ FGraphDslWriteResult UNiagaraDslToolset::Edit(
 				FGraphDslResult Val = Refreshed.StealValue();
 				Val.bDslMatchesInput = Val.Dsl.Equals(RetryPatched.GetValue(), ESearchCase::CaseSensitive);
 				Val.Warnings = Result.GetValue().Warnings;
-				return ToWriteResult(MoveTemp(Val));
+				FGraphDslWriteResult Out = ToWriteResult(MoveTemp(Val));
+				MaybeAutoSaveAfterWrite(AssetPath, bSave, Out);
+				return Out;
 			}
 		}
 	}
-	return ToWriteResult(Result.StealValue());
+	FGraphDslWriteResult Out = ToWriteResult(Result.StealValue());
+	MaybeAutoSaveAfterWrite(AssetPath, bSave, Out);
+	return Out;
 }
 
 FNiagaraDslCompileResult UNiagaraDslToolset::Compile(const FString& AssetPath, bool bWaitForGPUShaders, bool bForce)
@@ -575,7 +778,7 @@ FString UNiagaraDslToolset::ExportToFile(const FString& AssetPath, const FString
 	return WrittenPath;
 }
 
-FGraphDslWriteResult UNiagaraDslToolset::ImportFromFile(const FString& FilePath, const FString& AssetPath, bool bCreateIfMissing)
+FGraphDslWriteResult UNiagaraDslToolset::ImportFromFile(const FString& FilePath, const FString& AssetPath, bool bCreateIfMissing, bool bSave)
 {
 	FGraphDslWriteResult OutRes;
 	FString ResolvedAsset, Err;
@@ -585,7 +788,22 @@ FGraphDslWriteResult UNiagaraDslToolset::ImportFromFile(const FString& FilePath,
 		UE::GraphDsl::NiagaraDsl::Compat::RaiseScriptError(Err);
 		return FGraphDslWriteResult();
 	}
+	MaybeAutoSaveAfterWrite(ResolvedAsset, bSave, OutRes);
 	return OutRes;
+}
+
+FNiagaraDslSaveResult UNiagaraDslToolset::SaveAssets(const TArray<FString>& AssetPaths, bool bExportDsl)
+{
+	FNiagaraDslSaveResult Out;
+	UE::GraphDsl::NiagaraDsl::FNiagaraDslDiskSync::Get().SaveAssetsBatch(
+		AssetPaths,
+		bExportDsl,
+		Out.SavedAssets,
+		Out.ExportedDslFiles,
+		Out.Errors);
+	Out.SavedCount = Out.SavedAssets.Num();
+	Out.bSuccess = Out.Errors.IsEmpty();
+	return Out;
 }
 
 FNiagaraDslDiskSyncResult UNiagaraDslToolset::SyncFolderToDisk(const FString& ContentFolder, const FString& DiskFolder)

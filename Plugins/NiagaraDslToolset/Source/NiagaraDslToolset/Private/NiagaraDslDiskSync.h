@@ -67,6 +67,29 @@ namespace UE::GraphDsl::NiagaraDsl
 			bool bAutoImportOnDiskChange,
 			const FString& OptionalMirrorRootDir = FString());
 
+		/**
+		 * Silently saves a single supported Niagara asset (.uasset) via UPackage::Save with bSlowTask=false
+		 * (no modal progress bars) and optionally writes its mirrored .ndsl file.
+		 */
+		bool SaveAssetSilently(
+			const FString& AssetPath,
+			bool bExportDsl,
+			bool bRespectAutoExportSettings,
+			FString& OutSavedAssetPath,
+			FString& OutExportedDslPath,
+			FString& OutError);
+
+		/**
+		 * Silently saves multiple Niagara assets (or ALL currently dirty loaded Niagara assets when
+		 * AssetPaths is empty) without triggering UE's SlowTask progress bar.
+		 */
+		void SaveAssetsBatch(
+			const TArray<FString>& AssetPaths,
+			bool bExportDsl,
+			TArray<FString>& OutSavedAssets,
+			TArray<FString>& OutExportedDslFiles,
+			TArray<FString>& OutErrors);
+
 	private:
 		FNiagaraDslDiskSync() = default;
 

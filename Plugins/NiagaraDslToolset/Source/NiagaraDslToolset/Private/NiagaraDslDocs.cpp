@@ -23,10 +23,23 @@ PERSISTENT NON-COMPILED COMMENTS
 
 SCOPES
 
-    ""                      Whole system (`$system`, all scratch-pads, and every emitter)
-    "system"                Only `(system `$system` ...)`
-    "scratch-pad/<Name>"    Only `(scratch-pad `<Name>` ...)`
-    "emitter/<Name>"        Only `(emitter `<Name>` ...)`, e.g. "emitter/Sparks"
+    ""                                            Whole system (`$system`, all scratch-pads, and every emitter)
+    "system"                                      Only `(system `$system` ...)`
+    "system/settings"                             Only `(system `$system` (settings ...))`
+    "system/user-vars"                            Only `(system `$system` (user-vars ...))`
+    "system/stage/<SystemSpawn|SystemUpdate>"     Only one system stage
+    "scratch-pad/<Name>"                          Only `(scratch-pad `<Name>` ...)`
+    "emitter/<Name>"                              Whole emitter `(emitter `<Name>` ...)`
+    "emitter/<Name>/settings"                     Only emitter settings (non-destructive)
+    "emitter/<Name>/stage/<StageOrSimStage>"      Only one standard stage (or matching sim-stage / event-handler!)
+    "emitter/<Name>/sim-stage/<SimStageName>"     Only one GPU Simulation Stage (non-destructive)
+    "emitter/<Name>/event-handler/<Name>"         Only one Event Handler, e.g. EventHandler_0
+    "emitter/<Name>/renderer/<RendererName>"      Only one Renderer, e.g. NiagaraSpriteRendererProperties_0
+
+    For huge assets with long inline `(hlsl "...")` or `:code "..."` blocks, call
+    `ReadOutline(AssetPath, Scope="", MaxStringChars=160)` (or `MaxStringChars=0` for a pure structural
+    skeleton). `ReadOutline` returns the exact canonical `Revision` token for the full Scope, so you can
+    either call `Edit()` directly on any non-truncated line or drill into a specific sub-scope with `Read()`.
 
 KEYWORDS CONVENTION
 
@@ -247,14 +260,18 @@ READ-ONLY PRESERVATION FORMS
                                              fails safely.
 
 )NDSL")) + FString(TEXT(R"NDSL(
-GIT DISK SYNC (.ndsl MIRRORING)
+SILENT SAVING & GIT DISK SYNC (.ndsl MIRRORING)
 
-    ExportToFile(AssetPath, FilePath="")          Exports System/Emitter/Script to UTF-8 .ndsl
-    ImportFromFile(FilePath, AssetPath="", true)  Imports .ndsl into UE (auto-creates if missing)
-    SyncFolderToDisk("/Game", "")                 Batch-exports all Niagara assets for Git review
+    Write / Edit / ImportFromFile(..., bSave=true) Silently saves the .uasset right after committing (no SlowTask UI)
+    SaveAssets(AssetPaths=[], bExportDsl=true)     Batch-saves specified Niagara assets (or ALL dirty loaded Niagara
+                                                   assets when AssetPaths is empty) silently without SlowTask dialogs
+                                                   and optionally writes their mirrored .ndsl files for Git sync.
+    ExportToFile(AssetPath, FilePath="")           Exports System/Emitter/Script to UTF-8 .ndsl
+    ImportFromFile(FilePath, AssetPath="", true)   Imports .ndsl into UE (auto-creates if missing)
+    SyncFolderToDisk("/Game", "")                  Batch-exports all Niagara assets for Git review
     SetDiskSyncOptions(AutoExportOnSave, AutoImportOnDiskChange, MirrorRootDir="NiagaraDsl")
-                                                  Configures auto-export on UE save and optional
-                                                  live reverse file watcher for VS Code / Git pulls.
+                                                   Configures auto-export on UE save and optional
+                                                   live reverse file watcher for VS Code / Git pulls.
 
 COMPILATION WORKFLOW
 

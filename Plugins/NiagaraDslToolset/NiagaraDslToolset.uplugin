@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 6,
-	"VersionName": "1.3.2",
+	"Version": 7,
+	"VersionName": "1.4.0",
 	"FriendlyName": "Niagara DSL Toolset (NiagaraAsCode)",
 	"Description": "Bidirectional text compiler and MCP toolset for Unreal Engine 5.3-5.9+ Niagara VFX. Uses Epic's native GraphDsl + MCP on UE 5.9+ and a built-in lightweight S-expression core + HTTP MCP server on UE 5.3-5.8.",
 	"Category": "FX",

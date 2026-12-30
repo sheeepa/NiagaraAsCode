@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.3.2-2ea44f?style=flat-square" alt="v1.3.2" /></a>
+  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.4.0-2ea44f?style=flat-square" alt="v1.4.0" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
   <img src="https://img.shields.io/badge/Niagara_Runtime_Authoring-100%25_Covered-f59e0b?style=flat-square" alt="100% Covered" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
@@ -149,20 +149,22 @@ Audited directly against Unreal Engine 5.3 – 5.9 Niagara headers and all `Niag
    - Connect your AI client to `http://127.0.0.1:8000/mcp` → toolset **`NiagaraDslToolset.NiagaraDslToolset`** (all MCP arguments use `camelCase`).
 3. **Drop in the bundled AI skill (optional)** — Copy [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) into your agent's skills directory so it knows the exact grammar, `Schema` lookup, and verification loop out of the box.
 
-## Toolset API (18 Functions)
+## Toolset API (20 Functions)
 
 Exposed identically to **MCP**, **Python**, and **Blueprint** (full reference in [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)):
 
 | Group | Functions |
 |---|---|
 | **Create (7 Asset Types)** | `CreateSystem`, `CreateEmitter`, `CreateScript`, `CreateEffectType`, `CreateParameterCollection`, `CreateParameterCollectionInstance`, `CreateDataChannel` (UE 5.4+) |
-| **Read & Edit** | `Read` (full or scoped), `Write`, `Edit` (`Revision`-locked), `Docs`, `Schema` |
-| **Verify & Diff** | `Compile` (`bWaitForGPUShaders`), `Diff` |
-| **Git Mirror** | `ExportToFile`, `ImportFromFile`, `SyncFolderToDisk`, `SetDiskSyncOptions` |
+| **Read & Edit** | `Read` (full or fine-grained sub-scopes), `ReadOutline` (truncated HLSL/code view with live `Revision`), `Write` (optional `bSave`), `Edit` (`Revision`-locked, optional `bSave`), `Docs`, `Schema` |
+| **Verify, Save & Diff** | `Compile` (`bWaitForGPUShaders`), `SaveAssets` (silent batch save with zero SlowTask dialog), `Diff` |
+| **Git Mirror** | `ExportToFile`, `ImportFromFile` (optional `bSave`), `SyncFolderToDisk`, `SetDiskSyncOptions` |
 
-## Battle-Tested Across Real UE Versions (`v1.3.2`)
+## Battle-Tested Across Real UE Versions (`v1.4.0`)
 
-Every scenario below is verified automatically on real **UE 5.8 and UE 5.9** installations (**13 / 13 Automation Tests passing per engine across both `NiagaraDslBackend_Compat` and `NiagaraDslBackend_UE59`, `0` errors**; UE 5.3 compat suite, standalone `RunUAT BuildPlugin` packaging & `-StrictIncludes` verified across UE 5.3, UE 5.7, UE 5.8, and UE 5.9):
+Every scenario below is verified automatically on real **UE 5.8 and UE 5.9** installations (**14 / 14 Automation Tests passing per engine across both `NiagaraDslBackend_Compat` and `NiagaraDslBackend_UE59`, `0` errors**; UE 5.3 compat suite, standalone `RunUAT BuildPlugin` packaging & `-StrictIncludes` verified across UE 5.3, UE 5.7, UE 5.8, and UE 5.9):
+
+- **Large-Asset Sub-Scopes, `ReadOutline` & Silent Batch Save (`v1.4.0`)** — Verifies non-destructive fine-grained sub-scopes (`system/settings`, `system/user-vars`, `system/stage/<Name>`, `emitter/<Name>/settings`, `emitter/<Name>/stage/<StageOrSimStage>`, `emitter/<Name>/sim-stage/<Name>`, `emitter/<Name>/event-handler/<Name>`, `emitter/<Name>/renderer/<Name>`), `ReadOutline` long-HLSL truncation & skeleton mode returning real canonical `Revision` tokens usable directly by `Edit`, and silent slow-task-free saving via `bSave=true` and `SaveAssets` (both explicit lists and empty-array auto-dirty discovery).
 
 - **Zero-Drift Multi-Generation Rebuild & Canonical 2D Node Ordering (`v1.3.2`)** — Verifies that synthetic `UNiagaraNodeAssignment` (`set-params`) internal `SetVariables_<GUID>` scripts never leak into `(scratch-pad ...)` or accumulate across repeated blank-System rebuild generations (0 leaked scratch pads, 0 spurious warnings, byte-identical output across 4 generations), and verifies canvas-layout-independent canonical 2D node sorting across hand-arranged vs. rebuilt scripts.
 - **Production Hardening Regressions (`v1.3.1`)** — Verifies canonical cross-session type names for `FNiagaraTypeDefinitionHandle` / `FNiagaraTypeDefinition` (zero volatile `RegisteredTypeIndex` serialization, aligned across UE 5.3–5.9), real GPU compute shader (`FNiagaraShader`) error detection and HLSL diagnostics surfacing, standalone GPU-only `UNiagaraScript` validation with `:virtual-includes` / `:absolute-includes` shader headers & DI `FunctionCall` Exec/variadic pin fidelity, and automatic remapping of emitter-private `ScratchPads` / `ParentScratchPads` with real `UPackage::Save` verification.

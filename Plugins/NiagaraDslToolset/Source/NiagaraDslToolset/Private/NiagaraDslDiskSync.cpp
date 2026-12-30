@@ -31,7 +31,9 @@
 #include "NiagaraSystem.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
+#include "UObject/SavePackage.h"
 #include "UObject/UObjectHash.h"
+#include "UObject/UObjectIterator.h"
 
 UNiagaraDslSettings::UNiagaraDslSettings()
 {
@@ -105,6 +107,20 @@ namespace UE::GraphDsl::NiagaraDsl
 			OutFolder = Pkg.Left(SlashIdx);
 			OutAssetName = Pkg.Mid(SlashIdx + 1);
 			return !OutFolder.IsEmpty() && !OutAssetName.IsEmpty();
+		}
+
+		bool IsSupportedNiagaraAssetObject(const UObject* Obj)
+		{
+			return Obj && (Obj->IsA<UNiagaraSystem>()
+				|| Obj->IsA<UNiagaraEmitter>()
+				|| Obj->IsA<UNiagaraScript>()
+				|| Obj->IsA<UNiagaraEffectType>()
+				|| Obj->IsA<UNiagaraParameterCollection>()
+				|| Obj->IsA<UNiagaraParameterCollectionInstance>()
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+				|| Obj->IsA<UNiagaraDataChannelAsset>()
+#endif
+				);
 		}
 	}
 
@@ -838,5 +854,203 @@ namespace UE::GraphDsl::NiagaraDsl
 			return false;
 		}
 		return true;
+	}
+
+	bool FNiagaraDslDiskSync::SaveAssetSilently(
+		const FString& AssetPath,
+		bool bExportDsl,
+		bool bRespectAutoExportSettings,
+		FString& OutSavedAssetPath,
+		FString& OutExportedDslPath,
+		FString& OutError)
+	{
+		OutSavedAssetPath.Empty();
+		OutExportedDslPath.Empty();
+		OutError.Empty();
+
+		const FString NormAsset = NormalizeToObjectPath(AssetPath);
+		if (NormAsset.IsEmpty())
+		{
+			OutError = TEXT("AssetPath must not be empty.");
+			return false;
+		}
+
+		UObject* Asset = StaticLoadObject(UObject::StaticClass(), nullptr, *NormAsset, nullptr, LOAD_Quiet | LOAD_NoWarn);
+		if (!Asset || !IsSupportedNiagaraAssetObject(Asset))
+		{
+			OutError = FString::Printf(TEXT("Could not load a supported Niagara asset at '%s'."), *NormAsset);
+			return false;
+		}
+
+		UPackage* Package = Asset->GetOutermost();
+		if (!Package || Package == GetTransientPackage())
+		{
+			OutError = FString::Printf(TEXT("Cannot save transient asset '%s'."), *NormAsset);
+			return false;
+		}
+
+		FString PackageFilename;
+		if (!FPackageName::TryConvertLongPackageNameToFilename(Package->GetName(), PackageFilename, FPackageName::GetAssetPackageExtension()))
+		{
+			OutError = FString::Printf(TEXT("Package '%s' is not mounted on a writable content root."), *Package->GetName());
+			return false;
+		}
+		PackageFilename = FPaths::ConvertRelativePathToFull(PackageFilename);
+
+		if (IFileManager::Get().FileExists(*PackageFilename) && IFileManager::Get().IsReadOnly(*PackageFilename))
+		{
+			OutError = FString::Printf(TEXT("Cannot save '%s': file '%s' is read-only (check out from source control first)."),
+				*NormAsset, *PackageFilename);
+			return false;
+		}
+
+		const FString ParentDir = FPaths::GetPath(PackageFilename);
+		if (!ParentDir.IsEmpty())
+		{
+			IFileManager::Get().MakeDirectory(*ParentDir, /*Tree=*/true);
+		}
+
+		// Suppress the passive OnPackageSaved hook during UPackage::Save so we control .ndsl export
+		// deterministically (zero duplicate writes) and return the exact written path to the caller.
+		TGuardValue<bool> SuppressGuard(bSuppressAutoExport, true);
+
+		FSavePackageArgs SaveArgs;
+		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		SaveArgs.SaveFlags = SAVE_NoError;
+		SaveArgs.bSlowTask = false;
+		SaveArgs.bWarnOfLongFilename = false;
+
+		const FSavePackageResultStruct SaveRes = UPackage::Save(Package, Asset, *PackageFilename, SaveArgs);
+		if (SaveRes.Result != ESavePackageResult::Success)
+		{
+			OutError = FString::Printf(TEXT("UPackage::Save failed for '%s' (ESavePackageResult=%d, file='%s')."),
+				*NormAsset, static_cast<int32>(SaveRes.Result), *PackageFilename);
+			return false;
+		}
+
+		Package->SetDirtyFlag(false);
+		OutSavedAssetPath = Asset->GetPathName();
+
+		bool bShouldExport = bExportDsl;
+		if (bRespectAutoExportSettings)
+		{
+			const UNiagaraDslSettings* Settings = GetDefault<UNiagaraDslSettings>();
+			bShouldExport = bShouldExport && Settings && Settings->bAutoExportOnAssetSave && !IsExcludedAssetPath(OutSavedAssetPath);
+		}
+
+		if (bShouldExport)
+		{
+			FString WrittenDsl, ExportErr;
+			if (ExportAssetToFile(OutSavedAssetPath, FString(), WrittenDsl, ExportErr))
+			{
+				OutExportedDslPath = MoveTemp(WrittenDsl);
+			}
+			else
+			{
+				UE_LOG(LogNiagaraDsl, Warning, TEXT("NiagaraDsl SaveAssetSilently saved '%s' but .ndsl export failed: %s"),
+					*OutSavedAssetPath, *ExportErr);
+			}
+		}
+
+		return true;
+	}
+
+	void FNiagaraDslDiskSync::SaveAssetsBatch(
+		const TArray<FString>& AssetPaths,
+		bool bExportDsl,
+		TArray<FString>& OutSavedAssets,
+		TArray<FString>& OutExportedDslFiles,
+		TArray<FString>& OutErrors)
+	{
+		OutSavedAssets.Reset();
+		OutExportedDslFiles.Reset();
+		OutErrors.Reset();
+
+		TArray<FString> Targets;
+		TSet<FString> SeenLower;
+
+		auto AddTarget = [&](const FString& Path)
+		{
+			const FString Norm = NormalizeToObjectPath(Path);
+			if (!Norm.IsEmpty() && !SeenLower.Contains(Norm.ToLower()))
+			{
+				SeenLower.Add(Norm.ToLower());
+				Targets.Add(Norm);
+			}
+		};
+
+		if (!AssetPaths.IsEmpty())
+		{
+			for (const FString& Path : AssetPaths)
+			{
+				AddTarget(Path);
+			}
+		}
+		else
+		{
+			// Empty AssetPaths -> discover all currently dirty loaded Niagara assets under writable mounts.
+			TArray<UClass*> SupportedClasses = {
+				UNiagaraSystem::StaticClass(),
+				UNiagaraEmitter::StaticClass(),
+				UNiagaraScript::StaticClass(),
+				UNiagaraEffectType::StaticClass(),
+				UNiagaraParameterCollection::StaticClass(),
+				UNiagaraParameterCollectionInstance::StaticClass(),
+#if WITH_NIAGARA_DATA_CHANNEL_ASSET
+				UNiagaraDataChannelAsset::StaticClass(),
+#endif
+			};
+
+			for (UClass* AssetClass : SupportedClasses)
+			{
+				ForEachObjectOfClass(AssetClass, [&](UObject* Obj)
+				{
+					if (!IsValid(Obj) || Obj->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+					{
+						return;
+					}
+					if (!Obj->HasAnyFlags(RF_Public) || Obj->GetOuter() != Obj->GetOutermost())
+					{
+						return;
+					}
+					UPackage* Pkg = Obj->GetOutermost();
+					if (!Pkg || Pkg == GetTransientPackage() || !Pkg->IsDirty())
+					{
+						return;
+					}
+					const FString PkgName = Pkg->GetName();
+					if (PkgName.StartsWith(TEXT("/Engine/"), ESearchCase::IgnoreCase)
+						|| PkgName.StartsWith(TEXT("/Temp/"), ESearchCase::IgnoreCase)
+						|| PkgName.StartsWith(TEXT("/Niagara/"), ESearchCase::IgnoreCase))
+					{
+						return;
+					}
+					FString DummyFilename;
+					if (!FPackageName::TryConvertLongPackageNameToFilename(PkgName, DummyFilename, FPackageName::GetAssetPackageExtension()))
+					{
+						return;
+					}
+					AddTarget(Obj->GetPathName());
+				}, /*bIncludeDerivedClasses=*/true);
+			}
+			Targets.Sort();
+		}
+
+		for (const FString& Target : Targets)
+		{
+			FString SavedAsset, ExportedDsl, Err;
+			if (SaveAssetSilently(Target, bExportDsl, /*bRespectAutoExportSettings=*/false, SavedAsset, ExportedDsl, Err))
+			{
+				OutSavedAssets.Add(MoveTemp(SavedAsset));
+				if (!ExportedDsl.IsEmpty())
+				{
+					OutExportedDslFiles.Add(MoveTemp(ExportedDsl));
+				}
+			}
+			else
+			{
+				OutErrors.Add(FString::Printf(TEXT("%s: %s"), *Target, *Err));
+			}
+		}
 	}
 }

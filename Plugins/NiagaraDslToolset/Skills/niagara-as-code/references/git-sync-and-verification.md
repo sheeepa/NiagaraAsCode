@@ -30,7 +30,11 @@ Under **Project Settings → Plugins → Niagara DSL** (or dynamically via `SetD
 - `bAutoExportOnAssetSave`: `true` (default) — saving any supported Niagara asset (`System`, `Emitter`, `Script`, `EffectType`, `ParameterCollection`, `ParameterCollectionInstance`, or UE 5.4+ `DataChannelAsset`) in UE automatically updates its mirrored `.ndsl` file on disk.
 - `bAutoImportOnDiskChange`: `false` (default) — keeps `git pull`/`git checkout` from mutating unsaved assets in UE. Enable (`SetDiskSyncOptions(true, true)`) when editing `.ndsl` files externally and wanting debounced (250ms, SHA-1 loop-guarded) live import into UE.
 
-### Core Disk Sync Operations
+### Core Disk Sync & Silent Save Operations
+- **One-shot silent save during write/edit**:
+  Pass `bSave: true` to `Write`, `Edit`, or `ImportFromFile` to persist the `.uasset` silently (`UPackage::Save` with `bSlowTask = false` — zero SlowTask progress bar blocking).
+- **Silent batch save (explicit list or all dirty Niagara assets)**:
+  `SaveAssets(["/Game/VFX/NS_A.NS_A", "/Game/VFX/NM_B.NM_B"], bExportDsl=true)` — or `SaveAssets([], true)` to auto-discover and save **every dirty loaded Niagara asset** and update their `.ndsl` mirrors in a single non-blocking call.
 - **Export one asset**:
   `ExportToFile("/Game/VFX/NS_Foo.NS_Foo")` (omit `FilePath` to write to the deterministic mirror path).
 - **Batch-export a folder for Git**:

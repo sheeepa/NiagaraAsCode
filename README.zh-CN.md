@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.3.2-2ea44f?style=flat-square" alt="v1.3.2" /></a>
+  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.4.0-2ea44f?style=flat-square" alt="v1.4.0" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
   <img src="https://img.shields.io/badge/Niagara_运行期能力-100%25_覆盖-f59e0b?style=flat-square" alt="100% 覆盖" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
@@ -149,20 +149,22 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
    - 将 AI 客户端连到 `http://127.0.0.1:8000/mcp`，调用工具集 **`NiagaraDslToolset.NiagaraDslToolset`**（MCP JSON 参数均为 `camelCase`）。
 3. **装上内置 AI Skill（可选）**：把 [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) 丢进你的 Agent Skills 目录，AI 开箱即会查 `Schema`、写 `.ndsl`、编译验收。
 
-## 工具接口（共 18 个）
+## 工具接口（共 20 个）
 
 同一套能力同时开放给 **MCP**、**Python** 与 **蓝图**（完整参数见 [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)）：
 
 | 分组 | 接口 |
 |---|---|
 | **创建（7 类资产）** | `CreateSystem`、`CreateEmitter`、`CreateScript`、`CreateEffectType`、`CreateParameterCollection`、`CreateParameterCollectionInstance`、`CreateDataChannel`（UE 5.4+） |
-| **读写与查询** | `Read`（整资产或按作用域）、`Write`、`Edit`（`Revision` 锁）、`Docs`、`Schema` |
-| **编译与对比** | `Compile`（支持 `bWaitForGPUShaders`）、`Diff` |
-| **Git 镜像** | `ExportToFile`、`ImportFromFile`、`SyncFolderToDisk`、`SetDiskSyncOptions` |
+| **读写与大纲** | `Read`（整资产或细粒度子作用域）、`ReadOutline`（截断长 HLSL / 纯骨架视图，附带真实 `Revision`）、`Write`（支持 `bSave`）、`Edit`（`Revision` 锁，支持 `bSave`）、`Docs`、`Schema` |
+| **编译、保存与对比** | `Compile`（支持 `bWaitForGPUShaders`）、`SaveAssets`（无 SlowTask 弹窗静默批量落盘）、`Diff` |
+| **Git 镜像** | `ExportToFile`、`ImportFromFile`（支持 `bSave`）、`SyncFolderToDisk`、`SetDiskSyncOptions` |
 
-## 多代引擎真机实测（`v1.3.2`）
+## 多代引擎真机实测（`v1.4.0`）
 
-以下全部真实场景均已在 **UE 5.8、UE 5.9** 真机全量跑通（**每代引擎 13 / 13 项自动化测试全绿、同时覆盖 `NiagaraDslBackend_Compat` 与 `NiagaraDslBackend_UE59` 双后端、零报错**；UE 5.3 兼容套件及 UE 5.3 / 5.7 / 5.8 / 5.9 四代引擎 `RunUAT BuildPlugin` 独立插件打包与 `-StrictIncludes` 均已验证）：
+以下全部真实场景均已在 **UE 5.8、UE 5.9** 真机全量跑通（**每代引擎 14 / 14 项自动化测试全绿、同时覆盖 `NiagaraDslBackend_Compat` 与 `NiagaraDslBackend_UE59` 双后端、零报错**；UE 5.3 兼容套件及 UE 5.3 / 5.7 / 5.8 / 5.9 四代引擎 `RunUAT BuildPlugin` 独立插件打包与 `-StrictIncludes` 均已验证）：
+
+- **大系统细粒度子作用域、`ReadOutline` 大纲与静默批量保存（`v1.4.0` 新增）**：实测 `system/settings`、`system/user-vars`、`system/stage/<Name>`、`emitter/<Name>/settings`、`emitter/<Name>/stage/<StageOrSimStage>`（智能回退命中 GPU Simulation Stage / Event Handler）、`emitter/<Name>/sim-stage/<Name>`、`emitter/<Name>/event-handler/<Name>`、`emitter/<Name>/renderer/<Name>` 全套无损原地读写；实测 `ReadOutline` 截断超长 HLSL 并直接用返回的真实 `Revision` 调用 `Edit`；实测 `bSave=true` 与 `SaveAssets`（显式列表及空数组自动保存全部脏资产）静默落盘并同步 `.ndsl`。
 
 - **零漂移多代空白重建与画布无关 2D 节点规范排序（`v1.3.2` 新增）**：实测 `(set-params ...)`（`UNiagaraNodeAssignment`）内部合成的 `SetVariables_<GUID>` 脚本绝不泄漏为 `(scratch-pad ...)`，连续多代从全新空白 System 重建保持 0 泄漏、0 误报警告、4 代文本字节级 100% 一致；同时验证 2D 节点图按语义规范拓扑排序，手摆画布坐标与自动布局重建首遍字节级一致。
 - **生产级稳定性回归套件（`v1.3.1`）**：实测 `FNiagaraTypeDefinitionHandle` / `FNiagaraTypeDefinition` 稳定规范类型名往返（彻底根除跨编辑器会话 `RegisteredTypeIndex` 崩溃，并在 UE 5.3–5.9 双后端对齐序列化规则）、GPU Compute Shader（`FNiagaraShader`）真实 HLSL 编译失败拦截与错误透传、独立 GPU-only `UNiagaraScript` 编译校验 + `CustomHlsl` `:virtual-includes` / `:absolute-includes` 外部头文件 + DI `FunctionCall` Exec/变参引脚保真，以及发射器私有 `ScratchPads` / `ParentScratchPads` 自动重映射与真实 `UPackage::Save` 落盘验证。

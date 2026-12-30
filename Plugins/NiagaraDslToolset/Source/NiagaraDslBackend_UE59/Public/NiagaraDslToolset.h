@@ -52,6 +52,28 @@ struct FNiagaraDslDiskSyncResult
 	TArray<FString> Errors;
 };
 
+/** Result of a silent batch save operation (zero slow-task progress bars; safe for concurrent/batched AI edits). */
+USTRUCT(BlueprintType)
+struct FNiagaraDslSaveResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	bool bSuccess = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	int32 SavedCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	TArray<FString> SavedAssets;
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	TArray<FString> ExportedDslFiles;
+
+	UPROPERTY(BlueprintReadOnly, Category = "NiagaraDsl")
+	TArray<FString> Errors;
+};
+
 /**
  * Graph DSL toolset for Unreal Engine UNiagaraSystem, standalone UNiagaraEmitter,
  * and standalone UNiagaraScript (Module / DynamicInput / Function) assets.
@@ -159,14 +181,22 @@ public:
 		const FString& ChannelClass = TEXT("NiagaraDataChannel_Global"));
 
 	/**
-	 * Reads a Niagara System (or a single scope) as canonical S-expression DSL and returns
+	 * Reads a Niagara asset (or a fine-grained scope) as canonical S-expression DSL and returns
 	 * the Revision token required by Edit.
 	 *
-	 * Scope is "" for the whole system, "system" for system settings/user-vars/system stages,
-	 * or "emitter/<EmitterName>" for one emitter. Backtick-quote a segment containing spaces
-	 * or `/`.
+	 * Supported scopes:
+	 * - ""                                          Whole asset
+	 * - "system" | "system/settings" | "system/user-vars" | "system/stage/<SystemSpawn|SystemUpdate>"
+	 * - "scratch-pad/<Name>"                        Single embedded scratch-pad script
+	 * - "emitter/<Name>"                            Whole emitter
+	 * - "emitter/<Name>/settings"                   Emitter settings only
+	 * - "emitter/<Name>/stage/<StageOrSimStage>"    Standard stage or matching Simulation Stage / Event Handler
+	 * - "emitter/<Name>/sim-stage/<SimStageName>"   Single GPU Simulation Stage
+	 * - "emitter/<Name>/event-handler/<Name>"       Single Event Handler (e.g. EventHandler_0)
+	 * - "emitter/<Name>/renderer/<RendererName>"    Single Renderer (e.g. NiagaraSpriteRendererProperties_0)
+	 * Backtick-quote any segment containing spaces or `/`.
 	 *
-	 * @param AssetPath Path to the Niagara System, e.g. "/Game/VFX/NS_Sparks.NS_Sparks".
+	 * @param AssetPath Path to any supported Niagara asset, e.g. "/Game/VFX/NS_Sparks.NS_Sparks".
 	 * @param Scope     Sub-document selector; empty selects the whole asset.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Read"), Category = "NiagaraDsl")
@@ -175,38 +205,61 @@ public:
 		const FString& Scope = TEXT(""));
 
 	/**
+	 * Reads a compact outline view of a Niagara asset (or any scope) with long string literals
+	 * (such as large inline `(hlsl "...")` expressions or CustomHlsl `:code` blocks) truncated to
+	 * MaxStringChars characters so very large systems never overflow tool output limits.
+	 *
+	 * Also records a live Read session and returns the exact canonical Revision token for the
+	 * untruncated Scope — you can immediately call Edit() on any non-truncated line using the
+	 * returned Revision and Scope, or drill into a specific stage via Read(AssetPath, "emitter/<Name>/stage/<Stage>").
+	 *
+	 * @param AssetPath      Path to any supported Niagara asset.
+	 * @param Scope          Sub-document selector (same scopes as Read); empty selects the whole asset.
+	 * @param MaxStringChars Max characters kept per string literal before truncating (default 160; 0 omits HLSL/code bodies and summarizes long curves).
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Read"), Category = "NiagaraDsl")
+	static FGraphDslReadResult ReadOutline(
+		const FString& AssetPath,
+		const FString& Scope = TEXT(""),
+		int32 MaxStringChars = 160);
+
+	/**
 	 * Transactionally applies a Niagara DSL document and returns its canonical form and a new
 	 * revision. Any parse, semantic, or compile-regression error rolls the asset back cleanly.
 	 *
 	 * Top-level entries use upsert semantics: omitted entries remain with a warning. Delete an
 	 * emitter explicitly with (emitter `Name` :!delete).
 	 *
-	 * @param AssetPath Path to the Niagara System.
+	 * @param AssetPath Path to the Niagara asset.
 	 * @param Dsl       Complete DSL document for the selected scope.
 	 * @param Scope     Sub-document selector; empty selects the whole asset.
+	 * @param bSave     When true, silently saves the .uasset package to disk right after committing (no SlowTask modal dialog).
 	 */
 	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write", NonTransactableToolCall), Category = "NiagaraDsl")
 	static FGraphDslWriteResult Write(
 		const FString& AssetPath,
 		const FString& Dsl,
-		const FString& Scope = TEXT(""));
+		const FString& Scope = TEXT(""),
+		bool bSave = false);
 
 	/**
 	 * Applies ordered exact string replacements to the latest session text and commits
-	 * transactionally. Revision must match the latest Read, Write, or Edit for the same asset
-	 * and scope. Any failure leaves the asset unchanged.
+	 * transactionally. Revision must match the latest Read, ReadOutline, Write, or Edit for the
+	 * same asset and scope. Any failure leaves the asset unchanged.
 	 *
-	 * @param AssetPath Path to the Niagara System.
+	 * @param AssetPath Path to the Niagara asset.
 	 * @param Edits     Ordered list of exact text replacements to apply.
-	 * @param Revision  Revision token from the most recent Read/Write/Edit on this asset/scope.
+	 * @param Revision  Revision token from the most recent Read/ReadOutline/Write/Edit on this asset/scope.
 	 * @param Scope     Sub-document selector from the operation that returned Revision.
+	 * @param bSave     When true, silently saves the .uasset package to disk right after committing (no SlowTask modal dialog).
 	 */
 	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write", NonTransactableToolCall), Category = "NiagaraDsl")
 	static FGraphDslWriteResult Edit(
 		const FString& AssetPath,
 		const TArray<FGraphDslTextReplacement>& Edits,
 		const FString& Revision,
-		const FString& Scope = TEXT(""));
+		const FString& Scope = TEXT(""),
+		bool bSave = false);
 
 	/**
 	 * Explicitly compiles a Niagara System and waits synchronously until compilation completes
@@ -271,12 +324,29 @@ public:
 	 * @param FilePath         Path to the .ndsl file (project-relative or absolute).
 	 * @param AssetPath        Optional explicit target UE asset path.
 	 * @param bCreateIfMissing Create the target Niagara asset automatically if it does not yet exist.
+	 * @param bSave            When true, silently saves the .uasset package to disk right after committing.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write", NonTransactableToolCall), Category = "NiagaraDsl")
 	static FGraphDslWriteResult ImportFromFile(
 		const FString& FilePath,
 		const FString& AssetPath = TEXT(""),
-		bool bCreateIfMissing = true);
+		bool bCreateIfMissing = true,
+		bool bSave = false);
+
+	/**
+	 * Silently saves one or more Niagara assets (.uasset) to disk without triggering UE's
+	 * SlowTask progress bar (safe for concurrent or batched AI edits) and optionally writes
+	 * their mirrored .ndsl files for Git sync.
+	 *
+	 * Pass an empty AssetPaths array to save ALL currently dirty loaded Niagara assets in one call.
+	 *
+	 * @param AssetPaths Niagara asset paths to save; empty array saves all dirty loaded Niagara assets.
+	 * @param bExportDsl When true, also writes each saved asset's mirrored .ndsl file to disk.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (AICallable, AIAccessMode = "Write", AutoCreateRefTerm = "AssetPaths"), Category = "NiagaraDsl")
+	static FNiagaraDslSaveResult SaveAssets(
+		const TArray<FString>& AssetPaths,
+		bool bExportDsl = true);
 
 	/**
 	 * Batch-exports all Niagara Systems, Emitters, and Scripts under ContentFolder (default "/Game")

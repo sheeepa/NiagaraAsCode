@@ -391,14 +391,15 @@ namespace UE::GraphDsl::NiagaraDsl
 		}
 		if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Asset))
 		{
-			if (!EntryForm.Head().Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
+			if (!EntryForm.Head().Equals(TEXT("emitter"), ESearchCase::IgnoreCase)
+				&& !EntryForm.Head().Equals(TEXT("scratch-pad"), ESearchCase::IgnoreCase))
 			{
 				OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
-					TEXT("Standalone UNiagaraEmitter only accepts a top-level (emitter ...) container."), FString(), EntryForm.Line);
+					TEXT("Standalone UNiagaraEmitter only accepts top-level (emitter ...) or (scratch-pad ...) containers."), FString(), EntryForm.Line);
 				return EGraphDslOpResult::Failed;
 			}
 			TArray<FDslForm> Single = { EntryForm };
-			return LowerStandaloneEmitter(*Emitter, TEXT(""), Single, OutWarnings, OutError)
+			return LowerStandaloneEmitter(*Emitter, Ctx.Scope, Single, OutWarnings, OutError)
 				? EGraphDslOpResult::Succeeded
 				: EGraphDslOpResult::Failed;
 		}

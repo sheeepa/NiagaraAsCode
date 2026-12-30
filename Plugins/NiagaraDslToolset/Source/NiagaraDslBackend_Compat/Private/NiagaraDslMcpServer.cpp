@@ -261,6 +261,19 @@ namespace UE::GraphDsl::NiagaraDsl
 			TSharedRef<FJsonObject> PropsObj = MakeShared<FJsonObject>();
 			TArray<TSharedPtr<FJsonValue>> RequiredArr;
 
+			TSet<FString> AutoCreateRefTerms;
+#if WITH_EDITOR
+			if (Func->HasMetaData(TEXT("AutoCreateRefTerm")))
+			{
+				TArray<FString> Parts;
+				Func->GetMetaData(TEXT("AutoCreateRefTerm")).ParseIntoArray(Parts, TEXT(","), true);
+				for (FString& P : Parts)
+				{
+					AutoCreateRefTerms.Add(P.TrimStartAndEnd());
+				}
+			}
+#endif
+
 			for (TFieldIterator<FProperty> It(Func); It; ++It)
 			{
 				const FProperty* Prop = *It;
@@ -271,10 +284,10 @@ namespace UE::GraphDsl::NiagaraDsl
 				const FString JsonKey = StandardizePropName(Prop);
 				PropsObj->SetObjectField(JsonKey, BuildPropertyJsonSchema(Prop));
 
-				bool bHasDefault = false;
+				bool bHasDefault = AutoCreateRefTerms.Contains(Prop->GetName());
 #if WITH_EDITOR
 				const FString DefaultMetaKey = TEXT("CPP_Default_") + Prop->GetName();
-				bHasDefault = Func->HasMetaData(*DefaultMetaKey);
+				bHasDefault = bHasDefault || Func->HasMetaData(*DefaultMetaKey);
 #endif
 				if (!bHasDefault)
 				{

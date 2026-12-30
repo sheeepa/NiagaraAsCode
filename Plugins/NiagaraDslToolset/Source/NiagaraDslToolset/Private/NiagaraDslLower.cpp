@@ -2096,6 +2096,1128 @@ namespace UE::GraphDsl::NiagaraDsl
 
 			return true;
 		}
+		bool ApplySystemSettingsSection(
+			UNiagaraSystem& System,
+			const FDslForm* SettingsForm,
+			FLowerDiagnostics& Diag)
+		{
+			TMap<FString, const FDslForm*> SettingMap;
+			if (SettingsForm)
+			{
+				TArray<TPair<FString, const FDslForm*>> Pairs;
+				if (!Values::ParseKeywordPairs(*SettingsForm, 1, Pairs))
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse, TEXT("Malformed system (settings ...)."), FString(), SettingsForm->Line);
+					return false;
+				}
+				for (const auto& P : Pairs) { SettingMap.Add(P.Key, P.Value); }
+			}
+
+			const UNiagaraSystem* CDO = GetDefault<UNiagaraSystem>();
+			Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks();
+			TSet<FString> Applied;
+			for (TFieldIterator<FProperty> It(UNiagaraSystem::StaticClass()); It; ++It)
+			{
+				FProperty* Prop = *It;
+				if (!ShouldSerializeSystemSettingProperty(Prop))
+				{
+					continue;
+				}
+				if (const FDslForm* const* Val = SettingMap.Find(Prop->GetName()))
+				{
+					FString Err;
+					if (!WriteSettingPropertyWithOptional(Prop, Prop->ContainerPtrToValuePtr<void>(&System), **Val, Err, &Hooks, &System))
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("System setting '%s': %s"), *Prop->GetName(), *Err), FString(), (*Val)->Line);
+						return false;
+					}
+					Applied.Add(Prop->GetName());
+				}
+				else
+				{
+					Prop->CopyCompleteValue(Prop->ContainerPtrToValuePtr<void>(&System), Prop->ContainerPtrToValuePtr<const void>(CDO));
+				}
+			}
+			FPropertyChangedEvent SettingsPropEvent(nullptr, EPropertyChangeType::ValueSet);
+			System.PostEditChangeProperty(SettingsPropEvent);
+			for (const auto& P : SettingMap)
+			{
+				if (!Applied.Contains(P.Key))
+				{
+					Diag.Fail(ErrorCodes::UnknownProperty, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Unknown or non-editable system setting '%s'."), *P.Key), FString(), P.Value->Line);
+					return false;
+				}
+			}
+			return true;
+		}
+
+		bool ApplySystemUserVarsSection(
+			UNiagaraSystem& System,
+			const FDslForm* UserVarsForm,
+			FLowerDiagnostics& Diag)
+		{
+			struct FDesiredUserVar
+			{
+				FName Name;
+				FNiagaraTypeDefinition Type;
+				const FDslForm* DefaultForm = nullptr;
+				int32 Line = 0;
+			};
+			TArray<FDesiredUserVar> DesiredVars;
+			if (UserVarsForm)
+			{
+				for (int32 Idx = 1; Idx < UserVarsForm->Items.Num(); ++Idx)
+				{
+					const FDslForm& VarForm = UserVarsForm->Items[Idx];
+					if (!IsListForm(VarForm) || !VarForm.Head().Equals(TEXT("var"), ESearchCase::CaseSensitive) || VarForm.Items.Num() < 2 || !IsSymbolForm(VarForm.Items[1]))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+							FString::Printf(TEXT("Expected (var `User.Name` :type \"Float\" :default 1.0), got %s."), *DescribeForm(VarForm)),
+							FString(), VarForm.Line);
+						return false;
+					}
+					TArray<TPair<FString, const FDslForm*>> Pairs;
+					if (!Values::ParseKeywordPairs(VarForm, 2, Pairs))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse, TEXT("Malformed (var ...) keywords."), FString(), VarForm.Line);
+						return false;
+					}
+					FString TypeStr;
+					const FDslForm* DefaultForm = nullptr;
+					for (const auto& P : Pairs)
+					{
+						if (P.Key.Equals(TEXT("type"), ESearchCase::CaseSensitive)) TypeStr = P.Value->StringValue;
+						else if (P.Key.Equals(TEXT("default"), ESearchCase::CaseSensitive)) DefaultForm = P.Value;
+						else
+						{
+							Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Unknown keyword ':%s' in (var ...)."), *P.Key), FString(), VarForm.Line);
+							return false;
+						}
+					}
+					FNiagaraTypeDefinition TypeDef;
+					FString TypeErr;
+					if (!Codec::TypeNameToNiagaraTypeDef(TypeStr, TypeDef, TypeErr))
+					{
+						Diag.Fail(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs, TypeErr, FString(), VarForm.Line);
+						return false;
+					}
+
+					FString VarNameStr = VarForm.Items[1].StringValue;
+					if (!VarNameStr.StartsWith(TEXT("User.")))
+					{
+						VarNameStr = TEXT("User.") + VarNameStr;
+					}
+
+					FDesiredUserVar D;
+					D.Name = FName(*VarNameStr);
+					D.Type = TypeDef;
+					D.DefaultForm = DefaultForm;
+					D.Line = VarForm.Line;
+					DesiredVars.Add(MoveTemp(D));
+				}
+			}
+
+			if (UNiagaraSystemEditorData* EdData = Cast<UNiagaraSystemEditorData>(System.GetEditorData()))
+			{
+				EdData->Modify();
+			}
+
+			FNiagaraUserRedirectionParameterStore& Exposed = System.GetExposedParameters();
+			FNiagaraParameterStore& Store = Exposed;
+
+			TArray<FNiagaraVariable> CurrentVars;
+			Exposed.GetUserParameters(CurrentVars);
+			for (FNiagaraVariable& Cur : CurrentVars)
+			{
+				Exposed.RedirectUserVariable(Cur);
+			}
+
+			for (const FNiagaraVariable& Cur : CurrentVars)
+			{
+				const bool bKeep = DesiredVars.ContainsByPredicate([&Cur](const FDesiredUserVar& D)
+				{
+					return D.Name == Cur.GetName() && D.Type == Cur.GetType();
+				});
+				if (!bKeep)
+				{
+					Store.RemoveParameter(Cur);
+					System.HandleVariableRemoved(Cur, /*bUpdateContexts=*/true);
+				}
+			}
+
+			for (const FDesiredUserVar& D : DesiredVars)
+			{
+				FNiagaraVariable Var(D.Type, D.Name);
+				if (Store.IndexOf(Var) == INDEX_NONE)
+				{
+					Store.AddParameter(Var, /*bInitialize=*/true, /*bTriggerRebind=*/true);
+				}
+
+				if (D.Type.IsDataInterface())
+				{
+					UNiagaraDataInterface* DI = Store.GetDataInterface(Var);
+					if (!DI && D.Type.GetClass())
+					{
+						DI = NewObject<UNiagaraDataInterface>(&System, D.Type.GetClass(), NAME_None, RF_Transactional);
+						Store.SetDataInterface(DI, Var);
+					}
+					if (DI && D.DefaultForm)
+					{
+						FString DIErr;
+						if (!Codec::LowerDataInterfaceForm(*DI, *D.DefaultForm, /*bResetOmittedToCDO=*/true, DIErr))
+						{
+							Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("User DataInterface '%s': %s"), *D.Name.ToString(), *DIErr),
+								FString(), D.DefaultForm->Line);
+							return false;
+						}
+					}
+					Store.OnInterfaceChange();
+				}
+				else if (D.Type.IsUObject())
+				{
+					UObject* TargetObj = nullptr;
+					if (D.DefaultForm)
+					{
+						FString ObjErr;
+						if (!Codec::ParseObjectForm(*D.DefaultForm, D.Type.GetClass(), TargetObj, ObjErr))
+						{
+							Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("User Object '%s': %s"), *D.Name.ToString(), *ObjErr),
+								FString(), D.DefaultForm->Line);
+							return false;
+						}
+					}
+					Store.SetUObject(TargetObj, Var);
+				}
+				else if (D.Type == FNiagaraTypeDefinition::GetPositionDef())
+				{
+					FVector PosVal = FVector::ZeroVector;
+					if (D.DefaultForm)
+					{
+						TArray<uint8> Bytes;
+						FString PosErr;
+						if (!Codec::LowerBytesValue(D.Type, *D.DefaultForm, Bytes, PosErr) || Bytes.Num() < static_cast<int32>(sizeof(FVector3f)))
+						{
+							Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("User Position '%s': %s"), *D.Name.ToString(), *PosErr),
+								FString(), D.DefaultForm->Line);
+							return false;
+						}
+						FVector3f Pos3f;
+						FMemory::Memcpy(&Pos3f, Bytes.GetData(), sizeof(FVector3f));
+						PosVal = FVector(Pos3f.X, Pos3f.Y, Pos3f.Z);
+					}
+					Store.SetPositionParameterValue(PosVal, D.Name, false);
+				}
+				else if (D.Type.GetSize() > 0)
+				{
+					TArray<uint8> Bytes;
+					if (D.DefaultForm)
+					{
+						FString ValErr;
+						if (!Codec::LowerBytesValue(D.Type, *D.DefaultForm, Bytes, ValErr))
+						{
+							Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("User variable '%s': %s"), *D.Name.ToString(), *ValErr),
+								FString(), D.DefaultForm->Line);
+							return false;
+						}
+					}
+					else
+					{
+						Bytes.SetNumZeroed(D.Type.GetSize());
+					}
+					Store.SetParameterData(Bytes.GetData(), Var, false);
+				}
+			}
+
+			if (UNiagaraSystemEditorData* EdData = Cast<UNiagaraSystemEditorData>(System.GetEditorData()))
+			{
+				EdData->SyncUserScriptVariables(&System);
+			}
+			FPropertyChangedEvent PropEvent(nullptr, EPropertyChangeType::ValueSet);
+			System.PostEditChangeProperty(PropEvent);
+			return true;
+		}
+
+		bool ApplyEmitterSettingsSection(
+			FName EmitterName,
+			const FVersionedNiagaraEmitter& VersionedEmitter,
+			FVersionedNiagaraEmitterData* EmitterData,
+			const FDslForm* SettingsForm,
+			FLowerDiagnostics& Diag)
+		{
+			TMap<FString, const FDslForm*> SettingMap;
+			if (SettingsForm)
+			{
+				TArray<TPair<FString, const FDslForm*>> Pairs;
+				if (!Values::ParseKeywordPairs(*SettingsForm, 1, Pairs))
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse, TEXT("Malformed emitter (settings ...)."), FString(), SettingsForm->Line);
+					return false;
+				}
+				for (const auto& P : Pairs) { SettingMap.Add(P.Key, P.Value); }
+			}
+
+			FVersionedNiagaraEmitterData DefaultData;
+			const UScriptStruct* DataStruct = FVersionedNiagaraEmitterData::StaticStruct();
+			const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+			Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks(EmitterBase);
+			TSet<FString> Applied;
+			for (TFieldIterator<FProperty> It(DataStruct); It; ++It)
+			{
+				FProperty* Prop = *It;
+				if (!ShouldSerializeEmitterSettingProperty(Prop))
+				{
+					continue;
+				}
+				if (const FDslForm* const* Val = SettingMap.Find(Prop->GetName()))
+				{
+					FString Err;
+					if (!WriteSettingPropertyWithOptional(Prop, Prop->ContainerPtrToValuePtr<void>(EmitterData), **Val, Err, &Hooks, VersionedEmitter.Emitter))
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Emitter '%s' setting '%s': %s"), *EmitterName.ToString(), *Prop->GetName(), *Err),
+							FString(), (*Val)->Line);
+						return false;
+					}
+					Applied.Add(Prop->GetName());
+				}
+				else
+				{
+					Prop->CopyCompleteValue(Prop->ContainerPtrToValuePtr<void>(EmitterData), Prop->ContainerPtrToValuePtr<const void>(&DefaultData));
+				}
+			}
+			for (const auto& P : SettingMap)
+			{
+				if (!Applied.Contains(P.Key))
+				{
+					Diag.Fail(ErrorCodes::UnknownProperty, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Unknown or non-editable emitter setting '%s'."), *P.Key), FString(), P.Value->Line);
+					return false;
+				}
+			}
+			return true;
+		}
+
+		struct FParsedEventHandler
+		{
+			const FDslForm* Form = nullptr;
+			int32 ModulesStartIdx = 2;
+			FNiagaraEventScriptProperties Props;
+		};
+
+		bool ParseSingleEventHandlerForm(
+			UNiagaraSystem& System,
+			FName EmitterName,
+			const FDslForm* EvForm,
+			FParsedEventHandler& OutDE,
+			FLowerDiagnostics& Diag)
+		{
+			if (!EvForm || EvForm->Items.Num() < 2 || !IsSymbolForm(EvForm->Items[1]))
+			{
+				Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+					TEXT("Expected (event-handler `Name` :source-emitter `Emitter` :source-event `Event` ...)."),
+					FString(), EvForm ? EvForm->Line : 0);
+				return false;
+			}
+
+			OutDE = FParsedEventHandler();
+			OutDE.Form = EvForm;
+			OutDE.Props.ExecutionMode = EScriptExecutionMode::EveryParticle;
+			OutDE.Props.SpawnNumber = 0;
+			OutDE.Props.MaxEventsPerFrame = 0;
+			OutDE.Props.bRandomSpawnNumber = false;
+			OutDE.Props.MinSpawnNumber = 0;
+			OutDE.Props.UpdateAttributeInitialValues = true;
+
+			FString SourceEmitterStr;
+			int32 Cursor = 2;
+			while (Cursor < EvForm->Items.Num() && EvForm->Items[Cursor].IsKeyword())
+			{
+				if (Cursor + 1 >= EvForm->Items.Num())
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+						TEXT("Missing keyword value in (event-handler ...)."), FString(), EvForm->Items[Cursor].Line);
+					return false;
+				}
+				const FString Key = EvForm->Items[Cursor].KeywordBody();
+				const FDslForm& Val = EvForm->Items[Cursor + 1];
+				Cursor += 2;
+
+				if (Key.Equals(TEXT("inherited"), ESearchCase::CaseSensitive))
+				{
+					continue;
+				}
+				if (Key.Equals(TEXT("source-emitter"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Symbol && Val.Kind != EDslFormKind::String)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT(":source-emitter requires an emitter name."), FString(), Val.Line);
+						return false;
+					}
+					SourceEmitterStr = Val.StringValue;
+				}
+				else if (Key.Equals(TEXT("source-event"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Symbol && Val.Kind != EDslFormKind::String)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT(":source-event requires an event name."), FString(), Val.Line);
+						return false;
+					}
+					OutDE.Props.SourceEventName = FName(*Val.StringValue);
+				}
+				else if (Key.Equals(TEXT("execution-mode"), ESearchCase::CaseSensitive))
+				{
+					if ((Val.Kind != EDslFormKind::String && Val.Kind != EDslFormKind::Symbol)
+						|| !StringToExecutionMode(Val.StringValue, OutDE.Props.ExecutionMode))
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Invalid :execution-mode '%s'. Use EveryParticle or SpawnedParticles."), *DescribeForm(Val)),
+							FString(), Val.Line);
+						return false;
+					}
+				}
+				else if (Key.Equals(TEXT("spawn-number"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Int || Val.IntValue < 0)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT(":spawn-number requires a non-negative Int."), FString(), Val.Line);
+						return false;
+					}
+					OutDE.Props.SpawnNumber = static_cast<uint32>(Val.IntValue);
+				}
+				else if (Key.Equals(TEXT("max-events"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Int || Val.IntValue < 0)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT(":max-events requires a non-negative Int."), FString(), Val.Line);
+						return false;
+					}
+					OutDE.Props.MaxEventsPerFrame = static_cast<uint32>(Val.IntValue);
+				}
+				else if (Key.Equals(TEXT("random-spawn"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Bool)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT(":random-spawn requires Bool."), FString(), Val.Line);
+						return false;
+					}
+					OutDE.Props.bRandomSpawnNumber = Val.bBoolValue;
+				}
+				else if (Key.Equals(TEXT("min-spawn-number"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Int || Val.IntValue < 0)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT(":min-spawn-number requires a non-negative Int."), FString(), Val.Line);
+						return false;
+					}
+					OutDE.Props.MinSpawnNumber = static_cast<uint32>(Val.IntValue);
+				}
+				else if (Key.Equals(TEXT("update-initial-values"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Bool)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT(":update-initial-values requires Bool."), FString(), Val.Line);
+						return false;
+					}
+					OutDE.Props.UpdateAttributeInitialValues = Val.bBoolValue;
+				}
+				else
+				{
+					Diag.Fail(ErrorCodes::UnknownProperty, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Unknown keyword ':%s' on (event-handler ...)."), *Key), FString(), EvForm->Items[Cursor - 2].Line);
+					return false;
+				}
+			}
+
+			if (!SourceEmitterStr.IsEmpty()
+				&& !SourceEmitterStr.Equals(TEXT("self"), ESearchCase::IgnoreCase)
+				&& !SourceEmitterStr.Equals(EmitterName.ToString(), ESearchCase::IgnoreCase))
+			{
+				bool bFoundSource = false;
+				for (const FNiagaraEmitterHandle& OtherHandle : System.GetEmitterHandles())
+				{
+					if (OtherHandle.GetName().ToString().Equals(SourceEmitterStr, ESearchCase::IgnoreCase))
+					{
+						OutDE.Props.SourceEmitterID = OtherHandle.GetId();
+						bFoundSource = true;
+						break;
+					}
+				}
+				if (!bFoundSource)
+				{
+					FGuid ParsedGuid;
+					if (FGuid::Parse(SourceEmitterStr, ParsedGuid))
+					{
+						OutDE.Props.SourceEmitterID = ParsedGuid;
+					}
+					else
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Event handler references unknown :source-emitter '%s'."), *SourceEmitterStr),
+							FString(), EvForm->Line);
+						return false;
+					}
+				}
+			}
+			else
+			{
+				OutDE.Props.SourceEmitterID = FGuid();
+			}
+
+			OutDE.ModulesStartIdx = Cursor;
+			return true;
+		}
+
+		struct FParsedSimStage
+		{
+			const FDslForm* Form = nullptr;
+			FName StageName;
+			bool bEnabled = true;
+			TMap<FString, const FDslForm*> PropMap;
+			int32 ModulesStartIdx = 2;
+		};
+
+		bool ParseSingleSimStageForm(
+			const FDslForm* SForm,
+			FParsedSimStage& OutDS,
+			FLowerDiagnostics& Diag)
+		{
+			if (!SForm || SForm->Items.Num() < 2 || !IsSymbolForm(SForm->Items[1]))
+			{
+				Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+					TEXT("Expected (sim-stage `StageName` :`IterationSource` \"Particles\" ...)."),
+					FString(), SForm ? SForm->Line : 0);
+				return false;
+			}
+			OutDS = FParsedSimStage();
+			OutDS.Form = SForm;
+			OutDS.StageName = FName(*SForm->Items[1].StringValue);
+
+			int32 Cursor = 2;
+			while (Cursor < SForm->Items.Num() && SForm->Items[Cursor].IsKeyword())
+			{
+				if (Cursor + 1 >= SForm->Items.Num())
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+						TEXT("Missing keyword value in (sim-stage ...)."), FString(), SForm->Items[Cursor].Line);
+					return false;
+				}
+				const FString Key = SForm->Items[Cursor].KeywordBody();
+				const FDslForm& Val = SForm->Items[Cursor + 1];
+				Cursor += 2;
+
+				if (Key.Equals(TEXT("inherited"), ESearchCase::CaseSensitive))
+				{
+					continue;
+				}
+				if (Key.Equals(TEXT("enabled"), ESearchCase::CaseSensitive))
+				{
+					if (Val.Kind != EDslFormKind::Bool)
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs, TEXT("sim-stage :enabled requires Bool."), FString(), Val.Line);
+						return false;
+					}
+					OutDS.bEnabled = Val.bBoolValue;
+					continue;
+				}
+				OutDS.PropMap.Add(Key, &Val);
+			}
+			OutDS.ModulesStartIdx = Cursor;
+			return true;
+		}
+
+		bool ApplySingleSimStageInPlace(
+			Bridge::FScopedNiagaraEditSession& Session,
+			const TSharedPtr<FNiagaraEmitterHandleViewModel>& HandleVM,
+			const FVersionedNiagaraEmitter& VersionedEmitter,
+			FVersionedNiagaraEmitterData* EmitterData,
+			UNiagaraSimulationStageBase* TargetStage,
+			const FParsedSimStage& DS,
+			UNiagaraSimulationStageGeneric* DefaultStageTemplate,
+			FLowerDiagnostics& Diag)
+		{
+			static const TArray<FName> SimStageProps = {
+				FName(TEXT("EnabledBinding")), FName(TEXT("IterationSource")), FName(TEXT("NumIterations")),
+				FName(TEXT("ExecuteBehavior")), FName(TEXT("bDisablePartialParticleUpdate")), FName(TEXT("DataInterface")),
+				FName(TEXT("bParticleIterationStateEnabled")), FName(TEXT("ParticleIterationStateBinding")),
+				FName(TEXT("ParticleIterationStateRange")), FName(TEXT("bGpuDispatchForceLinear")),
+				FName(TEXT("bOverrideGpuDispatchNumThreads")), FName(TEXT("OverrideGpuDispatchNumThreadsX")),
+				FName(TEXT("OverrideGpuDispatchNumThreadsY")), FName(TEXT("OverrideGpuDispatchNumThreadsZ")),
+				FName(TEXT("DirectDispatchType")), FName(TEXT("DirectDispatchElementType")),
+				FName(TEXT("ElementCountX")), FName(TEXT("ElementCountY")), FName(TEXT("ElementCountZ")),
+			};
+
+			const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+			TargetStage->Modify();
+			TargetStage->SimulationStageName = DS.StageName;
+			TargetStage->SetEnabled(DS.bEnabled);
+
+			if (UNiagaraSimulationStageGeneric* GenericStage = Cast<UNiagaraSimulationStageGeneric>(TargetStage))
+			{
+				TSet<FString> Applied;
+				for (const FName PropName : SimStageProps)
+				{
+					FProperty* Prop = UNiagaraSimulationStageGeneric::StaticClass()->FindPropertyByName(PropName);
+					if (!Prop) continue;
+					if (const FDslForm* const* Val = DS.PropMap.Find(Prop->GetName()))
+					{
+						const ENiagaraRendererSourceDataMode SrcMode = (PropName == TEXT("EnabledBinding"))
+							? ENiagaraRendererSourceDataMode::Emitter
+							: ENiagaraRendererSourceDataMode::Particles;
+						const bool bStaticInt = (PropName == TEXT("OverrideGpuDispatchNumThreadsX")
+							|| PropName == TEXT("OverrideGpuDispatchNumThreadsY")
+							|| PropName == TEXT("OverrideGpuDispatchNumThreadsZ"));
+						Props::FDslPropertyCodecHooks Hooks = Codec::BuildNiagaraPropertyCodecHooks(EmitterBase, SrcMode, bStaticInt);
+						FString Err;
+						if (!Props::WriteProperty(GenericStage, Prop, **Val, Err, &Hooks))
+						{
+							Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Simulation stage '%s' property '%s': %s"), *DS.StageName.ToString(), *Prop->GetName(), *Err),
+								FString(), (*Val)->Line);
+							return false;
+						}
+						Applied.Add(Prop->GetName());
+					}
+					else if (DefaultStageTemplate)
+					{
+						Prop->CopyCompleteValue(Prop->ContainerPtrToValuePtr<void>(GenericStage), Prop->ContainerPtrToValuePtr<const void>(DefaultStageTemplate));
+					}
+				}
+				for (const auto& P : DS.PropMap)
+				{
+					if (!Applied.Contains(P.Key))
+					{
+						Diag.Fail(ErrorCodes::UnknownProperty, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Unknown simulation stage property '%s' on '%s'."), *P.Key, *DS.StageName.ToString()),
+							FString(), P.Value->Line);
+						return false;
+					}
+				}
+			}
+
+			TargetStage->RequestRecompile();
+			TargetStage->OnChanged().Broadcast();
+
+			const FGuid UsageId = TargetStage->Script ? TargetStage->Script->GetUsageId() : FGuid();
+			if (!LowerStage(Session, HandleVM, ENiagaraScriptUsage::ParticleSimulationStageScript, DS.Form, Diag, UsageId, DS.ModulesStartIdx))
+			{
+				return false;
+			}
+			UNiagaraStackEditorData* EmitterStackData = Comments::GetEmitterStackEditorData(*EmitterData);
+			Comments::WriteStackComment(EmitterStackData, Comments::KeySimStage(TargetStage->GetMergeId()), Comments::ExtractFormComment(*DS.Form));
+			return true;
+		}
+
+		bool LowerSystemSubScope(
+			Bridge::FScopedNiagaraEditSession& Session,
+			UNiagaraSystem& System,
+			const TArray<FString>& SubSegments,
+			const FDslForm& EntryForm,
+			FLowerDiagnostics& Diag)
+		{
+			if (!EntryForm.Head().Equals(TEXT("system"), ESearchCase::IgnoreCase)
+				|| EntryForm.Items.Num() < 2
+				|| !IsSymbolForm(EntryForm.Items[1])
+				|| !EntryForm.Items[1].StringValue.Equals(SystemContainerName, ESearchCase::CaseSensitive))
+			{
+				Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+					FString::Printf(TEXT("Scoped system write requires a top-level (system `%s` ...) container."), SystemContainerName),
+					FString(), EntryForm.Line);
+				return false;
+			}
+
+			System.Modify();
+
+			if (SubSegments.Num() == 1 && SubSegments[0].Equals(TEXT("settings"), ESearchCase::IgnoreCase))
+			{
+				const FDslForm* SettingsForm = nullptr;
+				for (int32 i = 2; i < EntryForm.Items.Num(); ++i)
+				{
+					const FDslForm& Child = EntryForm.Items[i];
+					if (!IsListForm(Child) || !Child.Head().Equals(TEXT("settings"), ESearchCase::CaseSensitive))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							TEXT("Scope \"system/settings\" only accepts a single (settings ...) section."), FString(), Child.Line);
+						return false;
+					}
+					SettingsForm = &Child;
+				}
+				return ApplySystemSettingsSection(System, SettingsForm, Diag);
+			}
+
+			if (SubSegments.Num() == 1 && SubSegments[0].Equals(TEXT("user-vars"), ESearchCase::IgnoreCase))
+			{
+				const FDslForm* UserVarsForm = nullptr;
+				for (int32 i = 2; i < EntryForm.Items.Num(); ++i)
+				{
+					const FDslForm& Child = EntryForm.Items[i];
+					if (!IsListForm(Child) || !Child.Head().Equals(TEXT("user-vars"), ESearchCase::CaseSensitive))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							TEXT("Scope \"system/user-vars\" only accepts a single (user-vars ...) section."), FString(), Child.Line);
+						return false;
+					}
+					UserVarsForm = &Child;
+				}
+				return ApplySystemUserVarsSection(System, UserVarsForm, Diag);
+			}
+
+			if (SubSegments.Num() == 2 && SubSegments[0].Equals(TEXT("stage"), ESearchCase::IgnoreCase))
+			{
+				ENiagaraScriptUsage TargetUsage;
+				if (!Bridge::StageNameToUsage(SubSegments[1], TargetUsage) || !Bridge::IsSystemStage(TargetUsage))
+				{
+					Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Invalid system stage '%s'. Use \"system/stage/SystemSpawn\" or \"system/stage/SystemUpdate\"."), *SubSegments[1]),
+						FString(), EntryForm.Line);
+					return false;
+				}
+				const FDslForm* StageForm = nullptr;
+				for (int32 i = 2; i < EntryForm.Items.Num(); ++i)
+				{
+					const FDslForm& Child = EntryForm.Items[i];
+					if (!IsListForm(Child) || !Child.Head().Equals(TEXT("stage"), ESearchCase::CaseSensitive) || Child.Items.Num() < 2 || !IsSymbolForm(Child.Items[1]))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Scope \"system/stage/%s\" only accepts a single (stage `%s` ...) section."), *SubSegments[1], *SubSegments[1]),
+							FString(), Child.Line);
+						return false;
+					}
+					ENiagaraScriptUsage ChildUsage;
+					if (!Bridge::StageNameToUsage(Child.Items[1].StringValue, ChildUsage) || ChildUsage != TargetUsage)
+					{
+						Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Stage `%s` does not match scope \"system/stage/%s\"."), *Child.Items[1].StringValue, *SubSegments[1]),
+							FString(), Child.Line);
+						return false;
+					}
+					StageForm = &Child;
+				}
+				if (!LowerStage(Session, nullptr, TargetUsage, StageForm, Diag))
+				{
+					return false;
+				}
+				UNiagaraStackEditorData* SysStackData = Comments::GetSystemStackEditorData(System);
+				Comments::WriteStackComment(SysStackData, Comments::KeyStage(Bridge::UsageToStageName(TargetUsage)),
+					StageForm ? Comments::ExtractFormComment(*StageForm) : FString());
+				return true;
+			}
+
+			Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+				TEXT("Invalid system sub-scope. Use \"system/settings\", \"system/user-vars\", or \"system/stage/<SystemSpawn|SystemUpdate>\"."));
+			return false;
+		}
+
+		bool LowerEmitterSubScope(
+			Bridge::FScopedNiagaraEditSession& Session,
+			UNiagaraSystem& System,
+			const FName& TargetEmitterName,
+			const TArray<FString>& SubSegments,
+			const FDslForm& EntryForm,
+			FLowerDiagnostics& Diag)
+		{
+			if (!EntryForm.Head().Equals(TEXT("emitter"), ESearchCase::IgnoreCase)
+				|| EntryForm.Items.Num() < 2
+				|| !IsSymbolForm(EntryForm.Items[1]))
+			{
+				Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+					TEXT("Sub-emitter scope requires a top-level (emitter `Name` ...) container."), FString(), EntryForm.Line);
+				return false;
+			}
+
+			TSharedPtr<FNiagaraEmitterHandleViewModel> HandleVM = Session.FindEmitterHandleViewModel(TargetEmitterName);
+			if (!HandleVM.IsValid() && Session.IsStandaloneEmitter() && Session.GetSystemViewModel()->GetEmitterHandleViewModels().Num() == 1)
+			{
+				HandleVM = Session.GetSystemViewModel()->GetEmitterHandleViewModels()[0];
+			}
+			if (!HandleVM.IsValid() || !HandleVM->GetEmitterHandle())
+			{
+				Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+					FString::Printf(TEXT("Emitter '%s' was not found for sub-scope edit."), *TargetEmitterName.ToString()),
+					FString(), EntryForm.Line);
+				return false;
+			}
+
+			FNiagaraEmitterHandle* Handle = HandleVM->GetEmitterHandle();
+			if (Bridge::IsStatelessEmitter(*Handle))
+			{
+				Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+					FString::Printf(TEXT("Sub-emitter scopes are not supported on Stateless emitter '%s'; use scope \"emitter/%s\"."),
+						*Handle->GetName().ToString(), *Handle->GetName().ToString()),
+					FString(), EntryForm.Line);
+				return false;
+			}
+
+			if (!Session.IsStandaloneEmitter() && !EntryForm.Items[1].StringValue.Equals(Handle->GetName().ToString(), ESearchCase::IgnoreCase))
+			{
+				Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+					FString::Printf(TEXT("Emitter `%s` does not match scope target emitter `%s`."),
+						*EntryForm.Items[1].StringValue, *Handle->GetName().ToString()),
+					FString(), EntryForm.Line);
+				return false;
+			}
+
+			int32 SectionStart = 2;
+			while (SectionStart < EntryForm.Items.Num() && EntryForm.Items[SectionStart].IsKeyword())
+			{
+				if (SectionStart + 1 >= EntryForm.Items.Num())
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+						TEXT("Missing keyword value in emitter header."), FString(), EntryForm.Items[SectionStart].Line);
+					return false;
+				}
+				SectionStart += 2;
+			}
+
+			FVersionedNiagaraEmitter VersionedEmitter = Handle->GetInstance();
+			FVersionedNiagaraEmitterData* EmitterData = Handle->GetEmitterData();
+			if (!VersionedEmitter.Emitter || !EmitterData)
+			{
+				Diag.Fail(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal, TEXT("Missing FVersionedNiagaraEmitterData."));
+				return false;
+			}
+
+			Bridge::ModifyEmitterAndSubObjects(System, *Handle);
+			UNiagaraStackEditorData* EmitterStackData = Comments::GetEmitterStackEditorData(*EmitterData);
+
+			auto LowerSingleSimStageScope = [&](const FString& TargetStageName) -> bool
+			{
+				const FDslForm* SimForm = nullptr;
+				for (int32 i = SectionStart; i < EntryForm.Items.Num(); ++i)
+				{
+					const FDslForm& Child = EntryForm.Items[i];
+					if (!IsListForm(Child) || !Child.Head().Equals(TEXT("sim-stage"), ESearchCase::CaseSensitive))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Scope for simulation stage '%s' only accepts a single (sim-stage `%s` ...) section."),
+								*TargetStageName, *TargetStageName),
+							FString(), Child.Line);
+						return false;
+					}
+					if (SimForm)
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							TEXT("Sub-scope expects at most one (sim-stage ...) section."), FString(), Child.Line);
+						return false;
+					}
+					SimForm = &Child;
+				}
+				if (!SimForm)
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Expected a (sim-stage `%s` ...) section inside the emitter container."), *TargetStageName),
+						FString(), EntryForm.Line);
+					return false;
+				}
+
+				FParsedSimStage DS;
+				if (!ParseSingleSimStageForm(SimForm, DS, Diag))
+				{
+					return false;
+				}
+				if (!DS.StageName.ToString().Equals(TargetStageName, ESearchCase::IgnoreCase))
+				{
+					Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Simulation stage `%s` does not match scope target '%s'."), *DS.StageName.ToString(), *TargetStageName),
+						FString(), SimForm->Line);
+					return false;
+				}
+
+				UNiagaraSimulationStageBase* TargetStage = nullptr;
+				const TArray<UNiagaraSimulationStageBase*>& ExistingStages = EmitterData->GetSimulationStages();
+				for (int32 SIdx = 0; SIdx < ExistingStages.Num(); ++SIdx)
+				{
+					UNiagaraSimulationStageBase* St = ExistingStages[SIdx];
+					if (!St) continue;
+					const FString StName = !St->SimulationStageName.IsNone()
+						? St->SimulationStageName.ToString()
+						: FString::Printf(TEXT("SimStage_%d"), SIdx);
+					if (StName.Equals(TargetStageName, ESearchCase::IgnoreCase))
+					{
+						TargetStage = St;
+						break;
+					}
+				}
+				if (!TargetStage)
+				{
+					FString AddErr;
+					TargetStage = Bridge::AddSimulationStage(*HandleVM, DS.StageName, AddErr);
+					if (!TargetStage)
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::Internal, AddErr, FString(), SimForm->Line);
+						return false;
+					}
+				}
+				UNiagaraSimulationStageGeneric* DefaultStageTemplate = NewObject<UNiagaraSimulationStageGeneric>(GetTransientPackage());
+				return ApplySingleSimStageInPlace(Session, HandleVM, VersionedEmitter, EmitterData, TargetStage, DS, DefaultStageTemplate, Diag);
+			};
+
+			auto LowerSingleEventHandlerScope = [&](const FString& TargetEvName) -> bool
+			{
+				const FDslForm* EvForm = nullptr;
+				for (int32 i = SectionStart; i < EntryForm.Items.Num(); ++i)
+				{
+					const FDslForm& Child = EntryForm.Items[i];
+					if (!IsListForm(Child) || !Child.Head().Equals(TEXT("event-handler"), ESearchCase::CaseSensitive))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Scope for event handler '%s' only accepts a single (event-handler ...) section."), *TargetEvName),
+							FString(), Child.Line);
+						return false;
+					}
+					if (EvForm)
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							TEXT("Sub-scope expects at most one (event-handler ...) section."), FString(), Child.Line);
+						return false;
+					}
+					EvForm = &Child;
+				}
+				if (!EvForm)
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Expected an (event-handler `%s` ...) section."), *TargetEvName),
+						FString(), EntryForm.Line);
+					return false;
+				}
+
+				const TArray<FNiagaraEventScriptProperties>& ExistingEvents = EmitterData->GetEventHandlers();
+				int32 MatchIdx = INDEX_NONE;
+				for (int32 EvIdx = 0; EvIdx < ExistingEvents.Num(); ++EvIdx)
+				{
+					if (FString::Printf(TEXT("EventHandler_%d"), EvIdx).Equals(TargetEvName, ESearchCase::IgnoreCase)
+						|| FString::FromInt(EvIdx).Equals(TargetEvName))
+					{
+						MatchIdx = EvIdx;
+						break;
+					}
+				}
+				if (MatchIdx == INDEX_NONE)
+				{
+					Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Event handler '%s' was not found on emitter '%s'."), *TargetEvName, *Handle->GetName().ToString()),
+						FString(), EntryForm.Line);
+					return false;
+				}
+
+				FParsedEventHandler DE;
+				if (!ParseSingleEventHandlerForm(System, Handle->GetName(), EvForm, DE, Diag))
+				{
+					return false;
+				}
+				const FGuid TargetUsageId = ExistingEvents[MatchIdx].Script ? ExistingEvents[MatchIdx].Script->GetUsageId() : FGuid();
+				if (TargetUsageId.IsValid())
+				{
+					if (FNiagaraEventScriptProperties* LiveProps = EmitterData->GetEventHandlerByIdUnsafe(TargetUsageId))
+					{
+						LiveProps->SourceEmitterID = DE.Props.SourceEmitterID;
+						LiveProps->SourceEventName = DE.Props.SourceEventName;
+						LiveProps->ExecutionMode = DE.Props.ExecutionMode;
+						LiveProps->SpawnNumber = DE.Props.SpawnNumber;
+						LiveProps->MaxEventsPerFrame = DE.Props.MaxEventsPerFrame;
+						LiveProps->bRandomSpawnNumber = DE.Props.bRandomSpawnNumber;
+						LiveProps->MinSpawnNumber = DE.Props.MinSpawnNumber;
+						LiveProps->UpdateAttributeInitialValues = DE.Props.UpdateAttributeInitialValues;
+					}
+				}
+				if (!LowerStage(Session, HandleVM, ENiagaraScriptUsage::ParticleEventScript, DE.Form, Diag, TargetUsageId, DE.ModulesStartIdx))
+				{
+					return false;
+				}
+				if (TargetUsageId.IsValid())
+				{
+					Comments::WriteStackComment(EmitterStackData, Comments::KeyEventHandler(TargetUsageId), Comments::ExtractFormComment(*DE.Form));
+				}
+				System.RecomputeExecutionOrderForEmitter(VersionedEmitter);
+				System.ComputeEmittersExecutionOrder();
+				System.RequestCompileForEmitter(VersionedEmitter);
+				return true;
+			};
+
+			if (SubSegments.Num() == 1 && SubSegments[0].Equals(TEXT("settings"), ESearchCase::IgnoreCase))
+			{
+				const FDslForm* SettingsForm = nullptr;
+				for (int32 i = SectionStart; i < EntryForm.Items.Num(); ++i)
+				{
+					const FDslForm& Child = EntryForm.Items[i];
+					if (!IsListForm(Child) || !Child.Head().Equals(TEXT("settings"), ESearchCase::CaseSensitive))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							TEXT("Scope \"emitter/<Name>/settings\" only accepts a single (settings ...) section."), FString(), Child.Line);
+						return false;
+					}
+					SettingsForm = &Child;
+				}
+				return ApplyEmitterSettingsSection(Handle->GetName(), VersionedEmitter, EmitterData, SettingsForm, Diag);
+			}
+
+			if (SubSegments.Num() == 2 && SubSegments[0].Equals(TEXT("stage"), ESearchCase::IgnoreCase))
+			{
+				const FString& TargetName = SubSegments[1];
+				ENiagaraScriptUsage Usage;
+				if (Bridge::StageNameToUsage(TargetName, Usage) && !Bridge::IsSystemStage(Usage))
+				{
+					const FDslForm* StageForm = nullptr;
+					for (int32 i = SectionStart; i < EntryForm.Items.Num(); ++i)
+					{
+						const FDslForm& Child = EntryForm.Items[i];
+						if (!IsListForm(Child) || !Child.Head().Equals(TEXT("stage"), ESearchCase::CaseSensitive) || Child.Items.Num() < 2 || !IsSymbolForm(Child.Items[1]))
+						{
+							Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Stage scope '%s' only accepts a single (stage `%s` ...) section."), *TargetName, *TargetName),
+								FString(), Child.Line);
+							return false;
+						}
+						ENiagaraScriptUsage ChildUsage;
+						if (!Bridge::StageNameToUsage(Child.Items[1].StringValue, ChildUsage) || ChildUsage != Usage)
+						{
+							Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Stage `%s` does not match scope stage '%s'."), *Child.Items[1].StringValue, *TargetName),
+								FString(), Child.Line);
+							return false;
+						}
+						StageForm = &Child;
+					}
+					if (!LowerStage(Session, HandleVM, Usage, StageForm, Diag))
+					{
+						return false;
+					}
+					Comments::WriteStackComment(EmitterStackData, Comments::KeyStage(Bridge::UsageToStageName(Usage)),
+						StageForm ? Comments::ExtractFormComment(*StageForm) : FString());
+					return true;
+				}
+
+				// Smart fallback: if TargetName matches a Simulation Stage or the DSL contains (sim-stage ...), lower as sim-stage.
+				for (int32 SIdx = 0; SIdx < EmitterData->GetSimulationStages().Num(); ++SIdx)
+				{
+					UNiagaraSimulationStageBase* St = EmitterData->GetSimulationStages()[SIdx];
+					if (!St) continue;
+					const FString StName = !St->SimulationStageName.IsNone()
+						? St->SimulationStageName.ToString()
+						: FString::Printf(TEXT("SimStage_%d"), SIdx);
+					if (StName.Equals(TargetName, ESearchCase::IgnoreCase))
+					{
+						return LowerSingleSimStageScope(TargetName);
+					}
+				}
+				for (int32 EvIdx = 0; EvIdx < EmitterData->GetEventHandlers().Num(); ++EvIdx)
+				{
+					if (FString::Printf(TEXT("EventHandler_%d"), EvIdx).Equals(TargetName, ESearchCase::IgnoreCase))
+					{
+						return LowerSingleEventHandlerScope(TargetName);
+					}
+				}
+				// Allow creating a brand-new sim-stage via stage/<Name> if the body explicitly declares (sim-stage ...).
+				for (int32 i = SectionStart; i < EntryForm.Items.Num(); ++i)
+				{
+					if (IsListForm(EntryForm.Items[i]) && EntryForm.Items[i].Head().Equals(TEXT("sim-stage"), ESearchCase::CaseSensitive))
+					{
+						return LowerSingleSimStageScope(TargetName);
+					}
+				}
+
+				Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+					FString::Printf(TEXT("Stage or simulation stage '%s' was not found on emitter '%s'."), *TargetName, *Handle->GetName().ToString()),
+					FString(), EntryForm.Line);
+				return false;
+			}
+
+			if (SubSegments.Num() == 2 && SubSegments[0].Equals(TEXT("sim-stage"), ESearchCase::IgnoreCase))
+			{
+				return LowerSingleSimStageScope(SubSegments[1]);
+			}
+
+			if (SubSegments.Num() == 2 && SubSegments[0].Equals(TEXT("event-handler"), ESearchCase::IgnoreCase))
+			{
+				return LowerSingleEventHandlerScope(SubSegments[1]);
+			}
+
+			if (SubSegments.Num() == 2 && SubSegments[0].Equals(TEXT("renderer"), ESearchCase::IgnoreCase))
+			{
+				const FString& TargetRend = SubSegments[1];
+				const FDslForm* RendForm = nullptr;
+				for (int32 i = SectionStart; i < EntryForm.Items.Num(); ++i)
+				{
+					const FDslForm& Child = EntryForm.Items[i];
+					if (!IsListForm(Child) || !Child.Head().Equals(TEXT("renderer"), ESearchCase::CaseSensitive))
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Renderer scope '%s' only accepts a single (renderer ...) section."), *TargetRend),
+							FString(), Child.Line);
+						return false;
+					}
+					if (RendForm)
+					{
+						Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+							TEXT("Renderer sub-scope expects at most one (renderer ...) section."), FString(), Child.Line);
+						return false;
+					}
+					RendForm = &Child;
+				}
+				if (!RendForm)
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Expected a (renderer `%s` :class ...) section."), *TargetRend), FString(), EntryForm.Line);
+					return false;
+				}
+
+				const TArray<UNiagaraRendererProperties*>& Renderers = EmitterData->GetRenderers();
+				UNiagaraRendererProperties* TargetObj = nullptr;
+				int32 MatchIdx = INDEX_NONE;
+				for (int32 RIdx = 0; RIdx < Renderers.Num(); ++RIdx)
+				{
+					UNiagaraRendererProperties* R = Renderers[RIdx];
+					if (!R) continue;
+					const FString RendName = FString::Printf(TEXT("%s_%d"), *R->GetClass()->GetName(), RIdx);
+					if (RendName.Equals(TargetRend, ESearchCase::IgnoreCase) || FString::FromInt(RIdx).Equals(TargetRend))
+					{
+						TargetObj = R;
+						MatchIdx = RIdx;
+						break;
+					}
+				}
+				if (!TargetObj)
+				{
+					Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Renderer '%s' was not found on emitter '%s'."), *TargetRend, *Handle->GetName().ToString()),
+						FString(), EntryForm.Line);
+					return false;
+				}
+
+				if (const FDslForm* ClassVal = RendForm->FindKeywordValue(TEXT(":class")))
+				{
+					UClass* ReqClass = Bridge::ResolveSubclassByName(ClassVal->StringValue, UNiagaraRendererProperties::StaticClass());
+					if (ReqClass != TargetObj->GetClass())
+					{
+						Diag.Fail(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Renderer sub-scope cannot change class from '%s' to '%s'; use scope \"emitter/%s\"."),
+								*TargetObj->GetClass()->GetName(), *ClassVal->StringValue, *Handle->GetName().ToString()),
+							FString(), ClassVal->Line);
+						return false;
+					}
+				}
+
+				const Codec::FNiagaraEmitterContext EmitterBase(VersionedEmitter.Emitter, VersionedEmitter.Version);
+				if (!ParseRendererPropertiesObject(*TargetObj, EmitterBase, *RendForm, Diag))
+				{
+					return false;
+				}
+				const FString RendName = FString::Printf(TEXT("%s_%d"), *TargetObj->GetClass()->GetName(), MatchIdx);
+				Comments::WriteStackComment(EmitterStackData, Comments::KeyRenderer(RendName), Comments::ExtractFormComment(*RendForm));
+				System.ComputeRenderersDrawOrder();
+				return true;
+			}
+
+			Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+				TEXT("Invalid emitter sub-scope. Use \"emitter/<Name>/settings\", \"emitter/<Name>/stage/<StageOrSimStage>\", \"emitter/<Name>/sim-stage/<Name>\", \"emitter/<Name>/event-handler/<EventHandler_N>\", or \"emitter/<Name>/renderer/<RendererName>\"."));
+			return false;
+		}
 	}
 
 	EGraphDslOpResult LowerSingleEntry(
@@ -2112,6 +3234,28 @@ namespace UE::GraphDsl::NiagaraDsl
 		{
 			Diag.Fail(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal, TEXT("Failed to initialize edit session."));
 			return EGraphDslOpResult::Failed;
+		}
+
+		if (!Ctx.Scope.IsEmpty())
+		{
+			TArray<FString> Segments;
+			if (Bridge::SplitScopeSegments(Ctx.Scope, Segments))
+			{
+				if (Segments.Num() >= 2 && Segments[0].Equals(TEXT("system"), ESearchCase::IgnoreCase))
+				{
+					TArray<FString> SubSegments;
+					for (int32 i = 1; i < Segments.Num(); ++i) { SubSegments.Add(Segments[i]); }
+					return LowerSystemSubScope(Session, System, SubSegments, EntryForm, Diag)
+						? EGraphDslOpResult::Succeeded : EGraphDslOpResult::Failed;
+				}
+				if (Segments.Num() >= 3 && Segments[0].Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
+				{
+					TArray<FString> SubSegments;
+					for (int32 i = 2; i < Segments.Num(); ++i) { SubSegments.Add(Segments[i]); }
+					return LowerEmitterSubScope(Session, System, FName(*Segments[1]), SubSegments, EntryForm, Diag)
+						? EGraphDslOpResult::Succeeded : EGraphDslOpResult::Failed;
+				}
+			}
 		}
 
 		const FString Head = EntryForm.Head();
@@ -2203,7 +3347,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				return false;
 			}
 
-			if (Segments.Num() == 1 && Segments[0].Equals(TEXT("system"), ESearchCase::IgnoreCase))
+			if (Segments.Num() >= 1 && Segments[0].Equals(TEXT("system"), ESearchCase::IgnoreCase))
 			{
 				const Forms::FDslDocument* SysDoc = Forms::MatchScopedDocument(Docs, Scope, SystemContainerName, TEXT("system"), OutError);
 				if (!SysDoc)
@@ -2211,7 +3355,13 @@ namespace UE::GraphDsl::NiagaraDsl
 					return false;
 				}
 				Bridge::FScopedNiagaraEditSession Session(System);
-				return LowerSystemEntry(Session, System, *SysDoc->Form, Diag);
+				if (Segments.Num() == 1)
+				{
+					return LowerSystemEntry(Session, System, *SysDoc->Form, Diag);
+				}
+				TArray<FString> SubSegments;
+				for (int32 i = 1; i < Segments.Num(); ++i) { SubSegments.Add(Segments[i]); }
+				return LowerSystemSubScope(Session, System, SubSegments, *SysDoc->Form, Diag);
 			}
 
 			if (Segments.Num() == 2 && Segments[0].Equals(TEXT("scratch-pad"), ESearchCase::IgnoreCase))
@@ -2225,7 +3375,7 @@ namespace UE::GraphDsl::NiagaraDsl
 				return ScratchPad::LowerScratchPadScript(Session, System, *SPDoc->Form, OutError);
 			}
 
-			if (Segments.Num() == 2 && Segments[0].Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
+			if (Segments.Num() >= 2 && Segments[0].Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
 			{
 				const Forms::FDslDocument* EmitterDoc = Forms::MatchScopedDocument(Docs, Scope, Segments[1], TEXT("emitter"), OutError);
 				if (!EmitterDoc)
@@ -2233,11 +3383,17 @@ namespace UE::GraphDsl::NiagaraDsl
 					return false;
 				}
 				Bridge::FScopedNiagaraEditSession Session(System);
-				return LowerEmitterEntry(Session, System, *EmitterDoc->Form, bOutEmitterListChanged, Diag, OutError);
+				if (Segments.Num() == 2)
+				{
+					return LowerEmitterEntry(Session, System, *EmitterDoc->Form, bOutEmitterListChanged, Diag, OutError);
+				}
+				TArray<FString> SubSegments;
+				for (int32 i = 2; i < Segments.Num(); ++i) { SubSegments.Add(Segments[i]); }
+				return LowerEmitterSubScope(Session, System, FName(*Segments[1]), SubSegments, *EmitterDoc->Form, Diag);
 			}
 
 			Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
-				FString::Printf(TEXT("Invalid scope '%s'. Use \"\", \"system\", \"scratch-pad/<Name>\", or \"emitter/<Name>\"."), *Scope));
+				FString::Printf(TEXT("Invalid scope '%s'. Use \"\", \"system\", \"system/settings\", \"system/user-vars\", \"system/stage/<Name>\", \"scratch-pad/<Name>\", \"emitter/<Name>\", or \"emitter/<Name>/<settings|stage|sim-stage|event-handler|renderer>/<Target>\"."), *Scope));
 			return false;
 		}
 
@@ -2426,6 +3582,63 @@ namespace UE::GraphDsl::NiagaraDsl
 				ScratchPadDocs.Add(&Doc);
 			}
 		}
+		FLowerDiagnostics Diag(OutError, OutWarnings);
+		Bridge::FScopedNiagaraEditSession Session(Emitter);
+		if (!Session.IsValid())
+		{
+			Diag.Fail(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal,
+				FString::Printf(TEXT("Failed to initialize standalone edit session for emitter '%s'."), *Emitter.GetName()));
+			return false;
+		}
+
+		// Handle scoped standalone emitter writes: scratch-pad/<Name> or sub-emitter scopes (settings / stage / sim-stage / event-handler / renderer).
+		if (!Scope.IsEmpty())
+		{
+			TArray<FString> Segments;
+			if (!Bridge::SplitScopeSegments(Scope, Segments) || Segments.IsEmpty())
+			{
+				Diag.Fail(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
+					FString::Printf(TEXT("Invalid scope '%s' for standalone emitter '%s'."), *Scope, *Emitter.GetName()));
+				return false;
+			}
+			if (Segments.Num() == 2 && Segments[0].Equals(TEXT("scratch-pad"), ESearchCase::IgnoreCase))
+			{
+				if (ScratchPadDocs.Num() != 1 || !ScratchPadDocs[0]->Form)
+				{
+					Diag.Fail(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+						FString::Printf(TEXT("Scope \"%s\" requires a single (scratch-pad `%s` ...) container."), *Scope, *Segments[1]));
+					return false;
+				}
+				return ScratchPad::LowerScratchPadScript(Session, Session.GetSystem(), *ScratchPadDocs[0]->Form, OutError);
+			}
+			if (!EmitterDoc || !EmitterDoc->Form)
+			{
+				OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
+					TEXT("A standalone UNiagaraEmitter document must contain a top-level (emitter `Name` ...) container."));
+				return false;
+			}
+			TArray<FString> SubSegments = Segments;
+			if (SubSegments[0].Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
+			{
+				SubSegments.RemoveAt(0);
+				if (!SubSegments.IsEmpty()
+					&& (SubSegments[0].Equals(Emitter.GetUniqueEmitterName(), ESearchCase::IgnoreCase)
+						|| SubSegments[0].Equals(Emitter.GetName(), ESearchCase::IgnoreCase)
+						|| (!Session.GetSystem().GetEmitterHandles().IsEmpty()
+							&& SubSegments[0].Equals(Session.GetSystem().GetEmitterHandles()[0].GetName().ToString(), ESearchCase::IgnoreCase))))
+				{
+					SubSegments.RemoveAt(0);
+				}
+			}
+			if (!SubSegments.IsEmpty())
+			{
+				const FName HandleName = !Session.GetSystem().GetEmitterHandles().IsEmpty()
+					? Session.GetSystem().GetEmitterHandles()[0].GetName()
+					: FName(*Emitter.GetUniqueEmitterName());
+				return LowerEmitterSubScope(Session, Session.GetSystem(), HandleName, SubSegments, *EmitterDoc->Form, Diag);
+			}
+		}
+
 		if (!EmitterDoc || !EmitterDoc->Form)
 		{
 			OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
@@ -2439,15 +3652,6 @@ namespace UE::GraphDsl::NiagaraDsl
 			OutError = FGraphDslError::Make(ErrorCodes::StatelessUnsupported, EGraphDslErrorKind::BadArgs,
 				TEXT("UE 5.9 does not support standalone Stateless UNiagaraEmitter assets; declare :mode \"Stateless\" inside a UNiagaraSystem."),
 				FString(), ModeVal->Line);
-			return false;
-		}
-
-		FLowerDiagnostics Diag(OutError, OutWarnings);
-		Bridge::FScopedNiagaraEditSession Session(Emitter);
-		if (!Session.IsValid())
-		{
-			Diag.Fail(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal,
-				FString::Printf(TEXT("Failed to initialize standalone edit session for emitter '%s'."), *Emitter.GetName()));
 			return false;
 		}
 

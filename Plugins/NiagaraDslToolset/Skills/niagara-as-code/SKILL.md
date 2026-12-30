@@ -35,7 +35,7 @@ Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as ca
 
 ---
 
-## 1. Tool Surface (`NiagaraDslToolset.NiagaraDslToolset` — 18 Functions)
+## 1. Tool Surface (`NiagaraDslToolset.NiagaraDslToolset` — 20 Functions)
 
 > **Exact MCP Call Convention (UE 5.3 – 5.9+)**: Always pass `toolset_name: "NiagaraDslToolset.NiagaraDslToolset"` and **exact `camelCase` JSON keys** (strict schema enforces `additionalProperties: false`). In UE Python, use `unreal.NiagaraDslToolset.<snake_case>(...)`.
 
@@ -48,15 +48,17 @@ Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as ca
 | **Create** | `CreateParameterCollection` | `assetName`, `folderPath`, `namespace?` | Creates standalone `UNiagaraParameterCollection` (global shared parameters) |
 | **Create** | `CreateParameterCollectionInstance` | `assetName`, `folderPath`, `collectionPath?` | Creates standalone `UNiagaraParameterCollectionInstance` (per-system/biome overrides) |
 | **Create** | `CreateDataChannel` | `assetName`, `folderPath`, `channelClass?` | Creates standalone `UNiagaraDataChannelAsset` (UE 5.4+, Global/Islands/GameplayBurst) |
-| **Read/Write** | `Read` | `assetPath`, `scope?` | Reads canonical `.ndsl` + `revision` token (all 7 asset types) |
-| **Read/Write** | `Write` | `assetPath`, `dsl`, `scope?` | Full-scope transactional write (upserts entries; auto-rollbacks on compile error) |
-| **Read/Write** | `Edit` | `assetPath`, `edits: [{oldString, newString, bReplaceAll?}]`, `revision`, `scope?` | Ordered exact string replacements guarded by `revision` |
+| **Read/Write** | `Read` | `assetPath`, `scope?` | Reads canonical `.ndsl` + `revision` token (full asset or fine-grained sub-scope) |
+| **Read/Write** | `ReadOutline` | `assetPath`, `scope?`, `maxStringChars?` (`160`) | Compact outline view truncating long `(hlsl "...")` / `:code` strings (`0` = pure skeleton) while returning the **real canonical `revision`** usable directly by `Edit` |
+| **Read/Write** | `Write` | `assetPath`, `dsl`, `scope?`, `bSave?` (`false`) | Full-scope transactional write (upserts entries; auto-rollbacks on compile error; optional silent `.uasset` save) |
+| **Read/Write** | `Edit` | `assetPath`, `edits: [{oldString, newString, bReplaceAll?}]`, `revision`, `scope?`, `bSave?` (`false`) | Ordered exact string replacements guarded by `revision` (optional silent `.uasset` save) |
 | **Compile** | `Compile` | `assetPath`, `bWaitForGPUShaders?` (`true`), `bForce?` (`false`) | Synchronous compile + GPU compute shader wait + `errors`/`warnings` |
+| **Save** | `SaveAssets` | `assetPaths?` (`[]`), `bExportDsl?` (`true`) | Silently saves `.uasset` packages with **zero SlowTask modal blocking** (empty `assetPaths` saves all dirty loaded Niagara assets) and optionally exports `.ndsl` mirrors |
 | **Inspect** | `Docs` | `{}` | Returns live GraphDsl + NiagaraDsl dialect documentation |
 | **Inspect** | `Schema` | `assetPath`, `nodeType` | Inspects inputs, types, enums, StaticSwitches for Module/DynamicInput/Renderer/DI/StatelessModule/System/EffectType/DataChannel |
 | **Inspect** | `Diff` | `oldAssetPath`, `newAssetPath` | Canonical unified line diff between any two supported Niagara assets |
 | **Git Sync** | `ExportToFile` | `assetPath`, `filePath?` | Exports asset to `<ProjectDir>/NiagaraDsl/.../*.ndsl` (or explicit path) |
-| **Git Sync** | `ImportFromFile` | `filePath`, `assetPath?`, `bCreateIfMissing?` (`true`) | Imports `.ndsl` file transactionally (auto-creates all 7 supported asset types) |
+| **Git Sync** | `ImportFromFile` | `filePath`, `assetPath?`, `bCreateIfMissing?` (`true`), `bSave?` (`false`) | Imports `.ndsl` file transactionally (auto-creates all 7 supported asset types; optional silent save) |
 | **Git Sync** | `SyncFolderToDisk` | `contentFolder?` (`"/Game"`), `diskFolder?` | Batch-exports all supported Niagara assets under `contentFolder` to `.ndsl` |
 | **Git Sync** | `SetDiskSyncOptions` | `bAutoExportOnAssetSave?`, `bAutoImportOnDiskChange?`, `mirrorRootDir?` | Toggles auto-export on UE save and optional reverse file watcher |
 
@@ -65,7 +67,7 @@ Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as ca
 ## 2. The 7 Usage Rules
 
 1. **Query `Schema` Before Guessing**: Never invent module input names, enum entries, renderer properties, or Data Interface field names. Call `Schema(AssetPath, NodeType)` (or `Docs()` once if needed).
-2. **`Read` Before `Edit` & Narrow Your `Scope`**: Always pass the latest `Revision` and exact `Scope` (`""`, `"system"`, `"emitter/<Name>"`, or `"scratch-pad/<Name>"`). On existing assets, prefer scoped `Edit` over full `Write` so untouched emitters/modules remain unmodified.
+2. **`Read` / `ReadOutline` Before `Edit` & Narrow Your `Scope`**: Always pass the latest `Revision` and exact `Scope` (`""`, `"system"`, `"system/settings"`, `"system/user-vars"`, `"system/stage/<Name>"`, `"scratch-pad/<Name>"`, `"emitter/<Name>"`, `"emitter/<Name>/settings"`, `"emitter/<Name>/stage/<StageOrSimStage>"`, `"emitter/<Name>/sim-stage/<Name>"`, `"emitter/<Name>/event-handler/<Name>"`, or `"emitter/<Name>/renderer/<Name>"`). On very large systems with long inline HLSL, start with `ReadOutline` (which still returns the real `Revision` for direct `Edit`) or read a specific stage/sim-stage sub-scope directly.
 3. **Respect Upsert & Explicit Deletion**: Omitting a top-level `(emitter ...)` or `(scratch-pad ...)` on `Write` **keeps** it (with a warning). Delete explicitly via `(emitter `Name` :!delete)` or `(scratch-pad `Name` :!delete)`.
 4. **Never Delete or Reorder `:inherited true` Items**: Inherited modules/renderers come from a parent emitter. Keep them in place; edit their `:enabled` state and input overrides only.
 5. **Run `Compile(bWaitForGPUShaders=true)` After Editing**: `Write`/`Edit` validates VM & HLSL translation transactionally and rolls back automatically on error, while GPU compute shaders finish compiling asynchronously—always call `Compile(AssetPath, true)` and confirm `bSuccess == true` and zero `Errors`.
@@ -101,7 +103,7 @@ Use this skill to control Unreal Engine 5.3–5.9+ Niagara assets directly as ca
    - Existing asset: `Read(AssetPath, Scope)` to obtain canonical `.ndsl` + `Revision`, then apply targeted `Edit(AssetPath, Edits, Revision, Scope)`.
    - If `Write`/`Edit` fails, the asset was rolled back cleanly—fix the reported error and retry.
 3. **Compile & Verify**: Call `Compile(AssetPath, bWaitForGPUShaders=true)` and confirm `bSuccess == true` and empty `Errors`. Check `Warnings` and canonical output from `Write`/`Edit` to confirm no properties were dropped.
-4. **Save & Git Sync**: Save the `.uasset` (auto-mirrors `.ndsl` under `<ProjectDir>/NiagaraDsl/...` when `bAutoExportOnAssetSave` is enabled), or explicitly call `ExportToFile` / `SyncFolderToDisk` / `Diff` as needed.
+4. **Save & Git Sync**: Pass `bSave: true` on `Write` / `Edit` / `ImportFromFile` for one-shot silent saving, or call `SaveAssets(assetPaths=[], bExportDsl=true)` after batched edits to silently save all dirty Niagara `.uasset` files without UE's SlowTask modal progress bar while keeping `.ndsl` Git mirrors synchronized.
 
 ---
 
