@@ -1,11 +1,12 @@
 <p align="center">
-  <img src="Plugins/NiagaraDslToolset/Resources/Icon128.png" width="80" height="80" alt="NiagaraAsCode" />
+  <img src="Plugins/NiagaraDslToolset/Resources/Icon128.png" width="84" height="84" alt="NiagaraAsCode" />
 </p>
 
 <h1 align="center">NiagaraAsCode</h1>
 
 <p align="center">
-  Bidirectional text compiler for Unreal Engine Niagara.
+  <strong>Bidirectional text compiler for Unreal Engine Niagara.</strong><br/>
+  Write Niagara like code. Diff VFX like software.
 </p>
 
 <p align="center">
@@ -20,21 +21,21 @@
 
 ---
 
-**NiagaraAsCode** (`NiagaraDslToolset`) compiles UE 5.9 Niagara assets into deterministic `.ndsl` text and writes edits straight back into live `.uasset` files.
+> Binary `.uasset` files trap VFX inside point-and-click editors — invisible to Git, unreadable to AI.
+>
+> **NiagaraAsCode breaks Niagara out of the black box.** It compiles live UE 5.9 Niagara assets into clean, deterministic `.ndsl` text and writes changes straight back 1:1. Everything a VFX artist authors in the Niagara Editor is now writable as code, refactorable by AI at full speed, and reviewable line by line in Git.
 
-Built directly on Epic's UE 5.9 `GraphDsl`, `ToolsetRegistry`, and built-in `ModelContextProtocol` (the same native foundation as `BlueprintDslToolset`), it gives AI agents full text-level control over Niagara while artists keep working normally in Unreal Editor:
-
-- **Live truth source** — `.uasset` stays authoritative; edits refresh open Niagara Editor windows immediately and support `Ctrl+Z` Undo.
-- **Transactional safety** — every write compiles and validates VM + GPU shaders; any parse or compile error rolls back atomically.
-- **Git-ready `.ndsl` mirrors** — saving in UE automatically updates a deterministic UTF-8 `.ndsl` file on disk for line-by-line PR review (optional live disk watcher included).
-- **Persistent `;` comments** — stored in UE editor metadata (`NodeComment` / `StackNote` / `ScriptMetaData`) with zero compiled bytecode impact.
+- **Native UE 5.9 core, zero brittle hacks** — Built directly on Epic's `GraphDsl` (the same native foundation as `BlueprintDslToolset`), with instant Niagara Editor refresh and native `Ctrl+Z` Undo.
+- **Atomic rollback, zero broken assets** — Every write validates VM + GPU shaders; one bad line of HLSL rolls back cleanly so AI fixes it on the spot.
+- **Artists keep the Editor. AI runs at code speed.** — `.uasset` stays the live source of truth; saving auto-mirrors deterministic UTF-8 `.ndsl` files to disk for clean PR diffs (plus an optional live disk watcher).
+- **Persistent `;` comments, zero runtime cost** — Stored in UE editor metadata (`NodeComment` / `StackNote` / `ScriptMetaData`), stripped from compiled bytecode, preserved across every round-trip.
 
 > [!NOTE]
-> **Engine Compatibility:** `v1.0.0` targets **Unreal Engine 5.9+** via Epic's native `GraphDsl` and built-in MCP. Support for **earlier UE 5 versions** is actively in development and coming soon.
+> **Engine Compatibility:** `v1.0.0` targets **Unreal Engine 5.9+** via Epic's native `GraphDsl`. Support for **earlier UE 5 versions** is actively in development and coming soon.
 
-## Example
+## A Complete UE 5.9 System in 31 Lines
 
-Real UE 5.9 output from [`NS_Gym_Sparks.ndsl`](./NiagaraDsl/FeatureGym/NS_Gym_Sparks.ndsl):
+Real output exported directly from UE 5.9 ([`NS_Gym_Sparks.ndsl`](./NiagaraDsl/FeatureGym/NS_Gym_Sparks.ndsl)) — User parameters, nested Dynamic Inputs, inline HLSL drag, cubic float curves, HDR color curves, and a velocity-aligned Sprite Renderer:
 
 ```lisp
 ; CPU sparks with User parameters, inline HLSL drag, and HDR color curve
@@ -69,7 +70,7 @@ Real UE 5.9 output from [`NS_Gym_Sparks.ndsl`](./NiagaraDsl/FeatureGym/NS_Gym_Sp
 ```
 
 <details>
-<summary>2D Scratch Pad with multi-line <code>CustomHlsl</code> (<code>NS_Gym_ScratchPad_Vortex.ndsl</code>)</summary>
+<summary><strong>Expand:</strong> 2D Scratch Pad graph with multi-line <code>CustomHlsl</code> (<code>NS_Gym_ScratchPad_Vortex.ndsl</code>)</summary>
 
 ```lisp
 (scratch-pad `SpiralForce`
@@ -97,38 +98,38 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 </details>
 
-More live examples in [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/) (events, Stateless emitters, `StaticSwitch` modules, emitter inheritance).
+Explore all 9 live Feature Gym examples in [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/) — events, Stateless emitters, `StaticSwitch` modules, and parent-child emitter inheritance.
 
 ## Full Niagara Editor Coverage
 
-Every authoring capability available in the UE 5.9 Niagara Editor maps 1:1 to `.ndsl`:
+No half-measures. Every authoring operation available in the UE 5.9 Niagara Editor maps 1:1 to `.ndsl`:
 
-| Layer | Coverage |
+| Layer | Full Coverage |
 |---|---|
 | **Assets** | Blank-to-complete `UNiagaraSystem`, standalone `UNiagaraEmitter`, and standalone `UNiagaraScript` (`Module` / `DynamicInput` / `Function`) |
 | **Inheritance & Versioning** | `(inherits ...)` emitter inheritance, parent input/switch/setting overrides, reset-to-default, non-exposed `:version "Major.Minor"` |
-| **Stacks & Ordering** | `SystemSpawn`, `SystemUpdate`, `EmitterSpawn`, `EmitterUpdate`, `ParticleSpawn`, `ParticleUpdate` — add, configure, toggle, delete, in-place reorder |
+| **Stacks & Ordering** | `SystemSpawn`, `SystemUpdate`, `EmitterSpawn`, `EmitterUpdate`, `ParticleSpawn`, `ParticleUpdate` — add, edit, toggle, remove, in-place reorder |
 | **Values & Expressions** | Scalars, vectors, HDR colors, enums, asset/material paths, cubic float & HDR `color-curve`s, `link`, nested `dynamic`, inline `hlsl`, Data Interfaces, Data Channels |
 | **2D Node Graphs** | System & Emitter **Scratch Pads** and standalone **Scripts**: `Input`, `MapGet`, `MapSet`, multi-line `CustomHlsl`, `Op`, `FunctionCall` (`:di-func`), `If`, `StaticSwitch`, `Output` |
 | **UE 5.9 Stateless** | `:mode "Stateless"` lightweight emitters, `spawn-info`, module stacks, all 12 `FNiagaraDistribution*` subclasses (zero Engine `Internal/` headers) |
 | **Advanced FX** | Cross-emitter **Event Handlers**, **GPU Simulation Stages**, `user-vars`, `SetParams`, all Renderer types (Sprite, Ribbon, Mesh, Light, Component, Decal, etc.) |
-| **Collaboration** | Persistent non-compiled `;` comments, live editor refresh, `Ctrl+Z` Undo, optimistic `Revision` locks, atomic rollback, automatic `.ndsl` Git mirroring |
+| **Editor & Git** | Persistent non-compiled `;` comments, live editor refresh, `Ctrl+Z` Undo, optimistic `Revision` locks, atomic rollback, automatic `.ndsl` Git mirroring |
 
-<sub>Materials remain authored in UE's Material Editor and are referenced by asset path; rare legacy opaque graph nodes are preserved safely on round-trip.</sub>
+<sub>Materials stay in UE's Material Editor and are referenced by asset path; rare legacy opaque nodes are preserved safely on round-trip.</sub>
 
 ## Quick Start
 
-1. **Install plugin** — Download [`NiagaraDslToolset-UE5.9-v1.0.0.zip`](https://github.com/sheeepa/NiagaraAsCode/releases/download/v1.0.0/NiagaraDslToolset-UE5.9-v1.0.0.zip) (or copy [`Plugins/NiagaraDslToolset/`](./Plugins/NiagaraDslToolset/)) into `<Project>/Plugins/`, enable **Niagara DSL Toolset**, and build your Editor target.
-2. **Start UE 5.9 MCP** — Launch Unreal Editor with built-in MCP enabled:
+1. **Install plugin** — Grab [`NiagaraDslToolset-UE5.9-v1.0.0.zip`](https://github.com/sheeepa/NiagaraAsCode/releases/download/v1.0.0/NiagaraDslToolset-UE5.9-v1.0.0.zip) (or copy [`Plugins/NiagaraDslToolset/`](./Plugins/NiagaraDslToolset/)) into `<Project>/Plugins/`, enable **Niagara DSL Toolset**, and build Editor.
+2. **Start UE 5.9 with built-in MCP** — Launch Unreal Editor:
    ```powershell
    UnrealEditor.exe "Path/To/YourProject.uproject" -ModelContextProtocolPort=8000
    ```
-   Connect your MCP client to `http://127.0.0.1:8000/mcp` and use toolset **`NiagaraDslToolset.NiagaraDslToolset`** (all MCP arguments use `camelCase`).
-3. **Add the AI skill (optional)** — Copy [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) into your agent's skills folder so it has the exact grammar, `Schema` workflow, and verification steps.
+   Connect your AI client to `http://127.0.0.1:8000/mcp` → toolset **`NiagaraDslToolset.NiagaraDslToolset`** (all MCP arguments use `camelCase`).
+3. **Drop in the bundled AI skill (optional)** — Copy [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) into your agent's skills directory so it knows the exact grammar, `Schema` lookup, and verification loop out of the box.
 
-## Toolset Surface
+## Toolset API
 
-Exposed identically to **UE 5.9 MCP**, **Python**, and **Blueprint** (details in [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)):
+Exposed identically to **MCP**, **Python**, and **Blueprint** (full reference in [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)):
 
 | Group | Functions |
 |---|---|
@@ -137,12 +138,12 @@ Exposed identically to **UE 5.9 MCP**, **Python**, and **Blueprint** (details in
 | **Verify & Diff** | `Compile` (`bWaitForGPUShaders`), `Diff` |
 | **Git Mirror** | `ExportToFile`, `ImportFromFile`, `SyncFolderToDisk`, `SetDiskSyncOptions` |
 
-## Verification (`v1.0.0`)
+## Proof in Numbers (`v1.0.0`)
 
-- **Automation tests** (`Automation RunTests NiagaraDsl.`): `6/6` suites passing, `0` errors, `0` warnings.
-- **UE 5.9 stock corpus** (116 built-in Niagara assets): `116/116` read cleanly; `76/76` Systems & Emitters byte-idempotent on first round-trip.
-- **Standalone packaging** (`RunUAT BuildPlugin -TargetPlatforms=Win64 -StrictIncludes`): clean build with `-NoPCH -NoSharedPCH -DisableUnity`.
-- **Live MCP E2E**: verified full create → read → edit → broken-HLSL atomic rollback → GPU compile → diff → disk export/import cycle.
+- **116 / 116** stock UE 5.9 Niagara assets read cleanly — **76 / 76** Systems & Emitters byte-idempotent on first round-trip.
+- **6 / 6** UE Automation test suites passing (`Automation RunTests NiagaraDsl.`), `0` errors, `0` warnings.
+- **Strict standalone build** (`RunUAT BuildPlugin -TargetPlatforms=Win64 -StrictIncludes`) green with `-NoPCH -NoSharedPCH -DisableUnity`.
+- **Live UE 5.9 E2E** verified across create, scoped read, surgical edit, broken-HLSL atomic rollback, GPU shader compile, diff, and disk sync.
 
 ## Repository Layout
 

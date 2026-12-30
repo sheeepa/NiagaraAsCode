@@ -1,11 +1,12 @@
 <p align="center">
-  <img src="Plugins/NiagaraDslToolset/Resources/Icon128.png" width="80" height="80" alt="NiagaraAsCode" />
+  <img src="Plugins/NiagaraDslToolset/Resources/Icon128.png" width="84" height="84" alt="NiagaraAsCode" />
 </p>
 
 <h1 align="center">NiagaraAsCode</h1>
 
 <p align="center">
-  Niagara 双向文本编译工具。
+  <strong>Niagara 双向文本编译工具。</strong><br/>
+  像写代码一样写 Niagara。让 AI 真正接管特效工程。
 </p>
 
 <p align="center">
@@ -20,21 +21,21 @@
 
 ---
 
-**NiagaraAsCode**（`NiagaraDslToolset`）将 UE 5.9 的 Niagara 资产编译为确定性的 `.ndsl` 纯文本，并将文本改动 1:1 写回实时 `.uasset`。
+> 二进制 `.uasset` 把特效锁死在点击式编辑器里——AI 读不懂、改不动，Git 也看不见。
+>
+> **NiagaraAsCode 直接拆掉这堵墙。** 它将 UE 5.9 的 Niagara 无损双向编译为干净的 `.ndsl` 纯文本：人类在 Niagara 编辑器里能编排的一切，现在都能一行行写出来、交给 AI 秒级重构、在 Git PR 里逐行 Review。
 
-插件直接构建在 Epic UE 5.9 原生的 `GraphDsl`、`ToolsetRegistry` 与内置 `ModelContextProtocol` 之上（与官方 `BlueprintDslToolset` 同源）。AI 可以像改代码一样完整读写和重构 Niagara，特效师则继续在 UE 编辑器里正常工作：
-
-- **资产实时同步**：`.uasset` 始终是唯一真源；修改立即刷新已打开的 Niagara 编辑器窗口，支持原生 `Ctrl+Z` 撤销。
-- **事务级安全保护**：每次写入自动执行 VM 与 GPU Shader 编译校验，遇到语法或编译错误整笔原子回滚。
-- **Git 原生审查**：UE 保存资产时自动更新硬盘上的确定性 UTF-8 `.ndsl` 镜像文件，支持 PR 逐行 Diff（另可选开启硬盘反向监听热同步）。
-- **永久 `;` 注释**：直接写入 UE 编辑器元数据（`NodeComment` / `StackNote` / `ScriptMetaData`），不进入编译产物，历经读写保存不丢失。
+- **UE 5.9 官方原生底座，零外挂拼凑**：直接长在 Epic 原生 `GraphDsl` 之上（与官方 `BlueprintDslToolset` 同源），改完编辑器秒级刷新，支持原生 `Ctrl+Z` 撤销。
+- **改错自动回滚，绝不炸资产**：每次写入同步过 VM 与 GPU Shader 编译校验，错一行 HLSL 整笔原子回滚，AI 当场精准自修。
+- **美术照旧，AI 狂飙**：`.uasset` 始终是实时真源，保存自动更新硬盘 `.ndsl` 镜像供 Git Diff（可选开启硬盘热同步），两边互不覆盖。
+- **永久 `;` 注释，零运行开销**：注释直接存进 UE 编辑器元数据（`NodeComment` / `StackNote` / `ScriptMetaData`），不进编译字节码，读写一百次一字不丢。
 
 > [!NOTE]
-> **引擎版本兼容：** `v1.0.0` 基于 UE 5.9 原生 `GraphDsl` 与内置 MCP 构建，目前支持 **Unreal Engine 5.9+**。**兼容早期 UE 5 版本的开发计划正在推进中，很快上线。**
+> **引擎版本兼容：** `v1.0.0` 基于 UE 5.9 原生 `GraphDsl` 构建，当前支持 **Unreal Engine 5.9+**。**兼容早期 UE 5 版本的开发计划正在推进中，很快上线。**
 
-## 代码示例
+## 31 行纯文本，一个完整的 UE 5.9 系统
 
-以下为 UE 5.9 实机导出的真实系统（[`NS_Gym_Sparks.ndsl`](./NiagaraDsl/FeatureGym/NS_Gym_Sparks.ndsl)）：
+UE 5.9 实机导出的真实案例（[`NS_Gym_Sparks.ndsl`](./NiagaraDsl/FeatureGym/NS_Gym_Sparks.ndsl)）——User 暴露参数、动态输入、行内 HLSL 阻力、三次浮点曲线、HDR 颜色曲线与速度对齐渲染器，一目了然：
 
 ```lisp
 ; CPU 火花系统：User 参数、行内 HLSL 阻力、三次曲线与 HDR 颜色曲线
@@ -69,7 +70,7 @@
 ```
 
 <details>
-<summary>2D Scratch Pad 多行 <code>CustomHlsl</code> 节点图示例（<code>NS_Gym_ScratchPad_Vortex.ndsl</code>）</summary>
+<summary><strong>展开查看：</strong>2D Scratch Pad 多行 <code>CustomHlsl</code> 节点图（<code>NS_Gym_ScratchPad_Vortex.ndsl</code>）</summary>
 
 ```lisp
 (scratch-pad `SpiralForce`
@@ -97,13 +98,13 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 </details>
 
-更多完整案例见 [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/)（跨发射器事件链、Stateless 发射器、`StaticSwitch` 独立模块、父子继承体系）。
+全部 9 个实机验证案例见 [`NiagaraDsl/FeatureGym/`](./NiagaraDsl/FeatureGym/)——跨发射器事件链、Stateless 轻量发射器、`StaticSwitch` 独立模块、父子继承全覆盖。
 
-## Niagara 编辑器全量编写覆盖
+## Niagara 编辑器全量覆盖
 
-人类在 UE 5.9 Niagara 编辑器中能编写的操作，全部与 `.ndsl` 一一对应、完整覆盖：
+不做半成品。人类在 UE 5.9 Niagara 编辑器里能编写的操作，全部 1:1 映射到 `.ndsl`：
 
-| 维度 | 覆盖范围 |
+| 维度 | 完整覆盖 |
 |---|---|
 | **三大资产从零创建** | `UNiagaraSystem`、独立 `UNiagaraEmitter` 模板、独立 `UNiagaraScript`（`Module` / `DynamicInput` / `Function`） |
 | **继承与脚本版本** | `(inherits ...)` 发射器继承、父级参数/开关/设置覆盖与重置、旧版未公开脚本 `:version "Major.Minor"` 保留 |
@@ -118,17 +119,17 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 
 ## 快速开始
 
-1. **安装插件**：下载 [`NiagaraDslToolset-UE5.9-v1.0.0.zip`](https://github.com/sheeepa/NiagaraAsCode/releases/download/v1.0.0/NiagaraDslToolset-UE5.9-v1.0.0.zip)（或复制 [`Plugins/NiagaraDslToolset/`](./Plugins/NiagaraDslToolset/)）放入 `<工程目录>/Plugins/`，启用 **Niagara DSL Toolset** 并编译 Editor 目标。
-2. **开启 UE 5.9 内置 MCP**：
+1. **装插件**：下载 [`NiagaraDslToolset-UE5.9-v1.0.0.zip`](https://github.com/sheeepa/NiagaraAsCode/releases/download/v1.0.0/NiagaraDslToolset-UE5.9-v1.0.0.zip)（或复制 [`Plugins/NiagaraDslToolset/`](./Plugins/NiagaraDslToolset/)）放进 `<工程目录>/Plugins/`，启用 **Niagara DSL Toolset** 并编译 Editor。
+2. **启动 UE 5.9 并连上 AI**：
    ```powershell
    UnrealEditor.exe "Path/To/YourProject.uproject" -ModelContextProtocolPort=8000
    ```
-   将 MCP 客户端连接到 `http://127.0.0.1:8000/mcp`，调用工具集 **`NiagaraDslToolset.NiagaraDslToolset`**（MCP JSON 参数均为 `camelCase`）。
-3. **安装 AI Skill（可选）**：将 [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) 复制到你的 Agent Skills 目录，AI 即可直接掌握语法、`Schema` 查询与编译验证流程。
+   将 AI 客户端连到 `http://127.0.0.1:8000/mcp`，调用工具集 **`NiagaraDslToolset.NiagaraDslToolset`**（MCP JSON 参数均为 `camelCase`）。
+3. **装上内置 AI Skill（可选）**：把 [`Plugins/NiagaraDslToolset/Skills/niagara-as-code/`](./Plugins/NiagaraDslToolset/Skills/niagara-as-code/) 丢进你的 Agent Skills 目录，AI 开箱即会查 `Schema`、写 `.ndsl`、编译验收。
 
 ## 工具接口
 
-同时暴露给 **UE 5.9 MCP**、**Python** 与 **蓝图**（完整参数文档见 [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)）：
+同一套能力同时开放给 **MCP**、**Python** 与 **蓝图**（完整参数见 [`Plugins/NiagaraDslToolset/README.md`](./Plugins/NiagaraDslToolset/README.md)）：
 
 | 分组 | 接口 |
 |---|---|
@@ -137,12 +138,12 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 | **编译与对比** | `Compile`（支持 `bWaitForGPUShaders`）、`Diff` |
 | **Git 镜像** | `ExportToFile`、`ImportFromFile`、`SyncFolderToDisk`、`SetDiskSyncOptions` |
 
-## 验证数据（`v1.0.0`）
+## 实弹验证（`v1.0.0`）
 
-- **UE 自动化测试**（`Automation RunTests NiagaraDsl.`）：`6/6` 套件通过，`0` 错误，`0` 警告。
-- **UE 5.9 官方内置资产压测**（116 个原生 Niagara 资产）：`116/116` 读取通过；`76/76` System & Emitter 首遍往返字节级一致。
-- **独立插件打包**（`RunUAT BuildPlugin -TargetPlatforms=Win64 -StrictIncludes`）：`-NoPCH -NoSharedPCH -DisableUnity` 全量严格编译通过。
-- **实机 MCP 端到端验证**：覆盖创建、读取、编辑、错误 HLSL 自动回滚、GPU 编译、Diff 与磁盘导入导出全流程。
+- **116 / 116** 个 UE 5.9 官方内置 Niagara 资产无崩溃读取——**76 / 76** 个 System & Emitter 首遍往返字节级一致。
+- **6 / 6** 套 UE 自动化测试全部通过（`Automation RunTests NiagaraDsl.`），`0` 错误，`0` 警告。
+- **独立插件严格打包通过**（`RunUAT BuildPlugin -TargetPlatforms=Win64 -StrictIncludes`，`-NoPCH -NoSharedPCH -DisableUnity`）。
+- **UE 5.9 实机全链路验证**：覆盖创建、局部编辑、故意写错 HLSL 自动回滚、GPU Shader 同步编译、Diff 与磁盘导入导出。
 
 ## 仓库结构
 
