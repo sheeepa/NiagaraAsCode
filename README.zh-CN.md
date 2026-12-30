@@ -124,7 +124,7 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 | **高级特效机制** | 跨发射器 **Event Handlers**、**GPU Simulation Stages**、`user-vars`、`SetParams`、全类型渲染器（Sprite / Ribbon / Mesh / Light / Component / Decal 等） |
 | **编辑器协作与安全** | 不进编译的永久 `;` 注释、编辑器实时刷新、`Ctrl+Z` 撤销、`Revision` 并发锁、编译失败自动回滚、Git `.ndsl` 自动镜像 |
 
-<sub>材质本身仍在 UE 材质编辑器中制作，`.ndsl` 直接引用任意材质资产路径；极少数冷门历史节点在往返读写中会以只读形式安全保留。</sub>
+<sub>材质本身仍在 UE 材质编辑器中制作，`.ndsl` 直接引用任意材质资产路径。2D 脚本图中少数纯连线辅助或历史节点（`Convert` 拆拼分量、旧版 `Select`、`ParameterMapFor`、`ReadDataSet` / `WriteDataSet`）刻意未单造语法——它们用 `CustomHlsl`、`StaticSwitch` 与 Data Interface 调用即可更干净地实现；读取含这些节点的历史资产时也会自动原样安全保留。</sub>
 
 ## 快速开始
 

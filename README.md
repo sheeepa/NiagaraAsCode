@@ -124,7 +124,7 @@ No watered-down subset. Every authoring capability a VFX artist uses in the Unre
 | **Advanced FX** | Cross-emitter **Event Handlers**, **GPU Simulation Stages**, `user-vars`, `SetParams`, all Renderer types (Sprite, Ribbon, Mesh, Light, Component, Decal, etc.) |
 | **Editor & Git** | Persistent non-compiled `;` comments, live editor refresh, `Ctrl+Z` Undo, optimistic `Revision` locks, atomic rollback, automatic `.ndsl` Git mirroring |
 
-<sub>Materials stay in UE's Material Editor and are referenced by asset path; rare legacy opaque nodes are preserved safely on round-trip.</sub>
+<sub>Materials stay in UE's Material Editor and are referenced by asset path. A few redundant/legacy 2D graph wiring nodes (`Convert`, legacy `Select`, `ParameterMapFor`, `ReadDataSet` / `WriteDataSet`) are intentionally omitted because `CustomHlsl`, `StaticSwitch`, and Data Interface calls express them more cleanly — existing legacy assets containing them are still preserved safely on round-trip.</sub>
 
 ## Quick Start
 
