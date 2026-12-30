@@ -860,6 +860,8 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 			return Struct == FNiagaraVariableAttributeBinding::StaticStruct()
 				|| Struct == FNiagaraParameterBindingWithValue::StaticStruct()
 				|| Struct == FNiagaraVariableDataInterfaceBinding::StaticStruct()
+				|| Struct == FNiagaraTypeDefinitionHandle::StaticStruct()
+				|| Struct == FNiagaraTypeDefinition::StaticStruct()
 #if WITH_NIAGARA_STATELESS
 				|| Struct == FNiagaraDistributionRangeInt::StaticStruct()
 				|| Struct->IsChildOf(FNiagaraDistributionBase::StaticStruct())
@@ -942,6 +944,30 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				const FNiagaraVariableDataInterfaceBinding& Binding = *static_cast<const FNiagaraVariableDataInterfaceBinding*>(StructPtr);
 				const FName Name = Binding.BoundVariable.GetName();
 				OutForm = Name.IsNone() ? FDslForm::MakeSymbol(TEXT("null")) : Values::GraphName(Name.ToString());
+				return Props::EReadResult::Value;
+			}
+			if (Struct == FNiagaraTypeDefinitionHandle::StaticStruct())
+			{
+				// Never serialize process-local RegisteredTypeIndex integers; emit the canonical Niagara type name instead.
+				const FNiagaraTypeDefinitionHandle& Handle = *static_cast<const FNiagaraTypeDefinitionHandle*>(StructPtr);
+				const FNiagaraTypeDefinition& TypeDef = *Handle;
+				if (!TypeDef.IsValid())
+				{
+					OutForm = FDslForm::MakeSymbol(TEXT("null"));
+					return Props::EReadResult::Value;
+				}
+				OutForm = FDslForm::MakeString(NiagaraTypeDefToTypeName(TypeDef));
+				return Props::EReadResult::Value;
+			}
+			if (Struct == FNiagaraTypeDefinition::StaticStruct())
+			{
+				const FNiagaraTypeDefinition& TypeDef = *static_cast<const FNiagaraTypeDefinition*>(StructPtr);
+				if (!TypeDef.IsValid())
+				{
+					OutForm = FDslForm::MakeSymbol(TEXT("null"));
+					return Props::EReadResult::Value;
+				}
+				OutForm = FDslForm::MakeString(NiagaraTypeDefToTypeName(TypeDef));
 				return Props::EReadResult::Value;
 			}
 #if WITH_NIAGARA_STATELESS
@@ -1210,6 +1236,58 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					return false;
 				}
 				Binding.BoundVariable.SetName(FName(*Value.StringValue));
+				return true;
+			}
+			if (Struct == FNiagaraTypeDefinitionHandle::StaticStruct())
+			{
+				FNiagaraTypeDefinitionHandle& Handle = *static_cast<FNiagaraTypeDefinitionHandle*>(StructPtr);
+				if (IsSymbolNamed(Value, TEXT("null")))
+				{
+					Handle = FNiagaraTypeDefinitionHandle();
+					return true;
+				}
+				if (Values::IsStructForm(Value))
+				{
+					OutError = TEXT("FNiagaraTypeDefinitionHandle cannot use process-local (struct :RegisteredTypeIndex N); specify a canonical Niagara type name string (e.g. \"Float\", \"/Script/Engine.TextureRenderTarget2D\") or null.");
+					return false;
+				}
+				if (Value.Kind != EDslFormKind::String && Value.Kind != EDslFormKind::Symbol)
+				{
+					OutError = FString::Printf(TEXT("Expected canonical Niagara type name string or null for FNiagaraTypeDefinitionHandle, got %s."), *DescribeForm(Value));
+					return false;
+				}
+				FNiagaraTypeDefinition ResolvedType;
+				if (!TypeNameToNiagaraTypeDef(Value.StringValue, ResolvedType, OutError))
+				{
+					return false;
+				}
+				if (!ResolvedType.IsValid())
+				{
+					OutError = FString::Printf(TEXT("Resolved Niagara type '%s' is invalid."), *Value.StringValue);
+					return false;
+				}
+				Handle = FNiagaraTypeDefinitionHandle(ResolvedType);
+				return true;
+			}
+			if (Struct == FNiagaraTypeDefinition::StaticStruct())
+			{
+				FNiagaraTypeDefinition& TypeDef = *static_cast<FNiagaraTypeDefinition*>(StructPtr);
+				if (IsSymbolNamed(Value, TEXT("null")))
+				{
+					TypeDef = FNiagaraTypeDefinition();
+					return true;
+				}
+				if (Value.Kind != EDslFormKind::String && Value.Kind != EDslFormKind::Symbol)
+				{
+					OutError = FString::Printf(TEXT("Expected canonical Niagara type name string or null for FNiagaraTypeDefinition, got %s."), *DescribeForm(Value));
+					return false;
+				}
+				FNiagaraTypeDefinition ResolvedType;
+				if (!TypeNameToNiagaraTypeDef(Value.StringValue, ResolvedType, OutError))
+				{
+					return false;
+				}
+				TypeDef = ResolvedType;
 				return true;
 			}
 #if WITH_NIAGARA_STATELESS
@@ -1490,6 +1568,18 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 				const FNiagaraVariableDataInterfaceBinding& B = *static_cast<const FNiagaraVariableDataInterfaceBinding*>(DefaultPtr);
 				return A.BoundVariable.GetName() == B.BoundVariable.GetName();
 			}
+			if (Struct == FNiagaraTypeDefinitionHandle::StaticStruct())
+			{
+				const FNiagaraTypeDefinitionHandle& A = *static_cast<const FNiagaraTypeDefinitionHandle*>(StructPtr);
+				const FNiagaraTypeDefinitionHandle& B = *static_cast<const FNiagaraTypeDefinitionHandle*>(DefaultPtr);
+				return (*A) == (*B);
+			}
+			if (Struct == FNiagaraTypeDefinition::StaticStruct())
+			{
+				const FNiagaraTypeDefinition& A = *static_cast<const FNiagaraTypeDefinition*>(StructPtr);
+				const FNiagaraTypeDefinition& B = *static_cast<const FNiagaraTypeDefinition*>(DefaultPtr);
+				return A == B;
+			}
 #if WITH_NIAGARA_STATELESS
 			if (Struct == FNiagaraDistributionRangeInt::StaticStruct())
 			{
@@ -1518,6 +1608,16 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 
 	bool TypeNameToNiagaraTypeDef(const FString& TypeName, FNiagaraTypeDefinition& OutTypeDef, FString& OutError)
 	{
+		if (TypeName.StartsWith(TEXT("Static:"), ESearchCase::IgnoreCase))
+		{
+			FNiagaraTypeDefinition BaseType;
+			if (!TypeNameToNiagaraTypeDef(TypeName.Mid(7), BaseType, OutError))
+			{
+				return false;
+			}
+			OutTypeDef = BaseType.ToStaticDef();
+			return true;
+		}
 		if (TypeName.Equals(TEXT("Float"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetFloatDef(); return true; }
 		if (TypeName.Equals(TEXT("Double"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("NiagaraDouble"), ESearchCase::IgnoreCase))
 		{
@@ -1542,6 +1642,15 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 		if (TypeName.Equals(TEXT("LinearColor"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("Color"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetColorDef(); return true; }
 		if (TypeName.Equals(TEXT("Position"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("NiagaraPosition"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetPositionDef(); return true; }
 		if (TypeName.Equals(TEXT("Matrix4"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetMatrix4Def(); return true; }
+		if (TypeName.Equals(TEXT("ParameterMap"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetParameterMapDef(); return true; }
+		if (TypeName.Equals(TEXT("Numeric"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("GenericNumeric"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetGenericNumericDef(); return true; }
+		if (TypeName.Equals(TEXT("Wildcard"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetWildcardDef(); return true; }
+		if (TypeName.Equals(TEXT("Half"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetHalfDef(); return true; }
+		if (TypeName.Equals(TEXT("HalfVec2"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetHalfVec2Def(); return true; }
+		if (TypeName.Equals(TEXT("HalfVec3"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetHalfVec3Def(); return true; }
+		if (TypeName.Equals(TEXT("HalfVec4"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetHalfVec4Def(); return true; }
+		if (TypeName.Equals(TEXT("NiagaraID"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetIDDef(); return true; }
+		if (TypeName.Equals(TEXT("NiagaraRandInfo"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition::GetRandInfoDef(); return true; }
 		if (TypeName.Equals(TEXT("Object"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("UObject"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition(UObject::StaticClass()); return true; }
 		if (TypeName.Equals(TEXT("Material"), ESearchCase::IgnoreCase) || TypeName.Equals(TEXT("MaterialInterface"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition(UMaterialInterface::StaticClass()); return true; }
 		if (TypeName.Equals(TEXT("StaticMesh"), ESearchCase::IgnoreCase)) { OutTypeDef = FNiagaraTypeDefinition(UStaticMesh::StaticClass()); return true; }
@@ -1573,6 +1682,15 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 			}
 			if (UScriptStruct* Struct = Cast<UScriptStruct>(ResolvedObj))
 			{
+				if (Struct == FNiagaraTypeDefinition::GetParameterMapStruct()) { OutTypeDef = FNiagaraTypeDefinition::GetParameterMapDef(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetGenericNumericStruct()) { OutTypeDef = FNiagaraTypeDefinition::GetGenericNumericDef(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetWildcardStruct()) { OutTypeDef = FNiagaraTypeDefinition::GetWildcardDef(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetHalfStruct()) { OutTypeDef = FNiagaraTypeDefinition::GetHalfDef(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetHalfVec2Struct()) { OutTypeDef = FNiagaraTypeDefinition::GetHalfVec2Def(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetHalfVec3Struct()) { OutTypeDef = FNiagaraTypeDefinition::GetHalfVec3Def(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetHalfVec4Struct()) { OutTypeDef = FNiagaraTypeDefinition::GetHalfVec4Def(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetIDStruct()) { OutTypeDef = FNiagaraTypeDefinition::GetIDDef(); return true; }
+				if (Struct == FNiagaraTypeDefinition::GetRandInfoStruct()) { OutTypeDef = FNiagaraTypeDefinition::GetRandInfoDef(); return true; }
 				if (Struct->GetPathName() == TEXT("/Script/Niagara.NiagaraDouble")
 					|| Struct == TBaseStructure<FVector2D>::Get()
 					|| Struct == TBaseStructure<FVector>::Get()
@@ -1580,6 +1698,12 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 					|| Struct == TBaseStructure<FQuat>::Get())
 				{
 					OutTypeDef = FNiagaraTypeDefinition(Struct, FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow);
+					return true;
+				}
+				const FNiagaraTypeDefinition DirectCandidate(Struct, FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Allow);
+				if (FNiagaraTypeRegistry::GetRegisteredTypes().Contains(DirectCandidate))
+				{
+					OutTypeDef = DirectCandidate;
 					return true;
 				}
 				UScriptStruct* Friendly = FNiagaraTypeHelper::FindNiagaraFriendlyTopLevelStruct(Struct, ENiagaraStructConversion::UserFacing);
@@ -1622,6 +1746,11 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 
 	FString NiagaraTypeDefToTypeName(const FNiagaraTypeDefinition& TypeDef)
 	{
+		if (!TypeDef.IsValid()) return FString();
+		if (TypeDef.IsStatic())
+		{
+			return FString::Printf(TEXT("Static:%s"), *NiagaraTypeDefToTypeName(TypeDef.RemoveStaticDef()));
+		}
 		if (TypeDef == FNiagaraTypeDefinition::GetFloatDef()) return TEXT("Float");
 		if (TypeDef == FNiagaraTypeDefinition::GetIntDef()) return TEXT("Int32");
 		if (TypeDef == FNiagaraTypeDefinition::GetBoolDef()) return TEXT("Bool");
@@ -1632,6 +1761,15 @@ namespace UE::GraphDsl::NiagaraDsl::Codec
 		if (TypeDef == FNiagaraTypeDefinition::GetColorDef()) return TEXT("LinearColor");
 		if (TypeDef == FNiagaraTypeDefinition::GetPositionDef()) return TEXT("Position");
 		if (TypeDef == FNiagaraTypeDefinition::GetMatrix4Def()) return TEXT("Matrix4");
+		if (TypeDef == FNiagaraTypeDefinition::GetParameterMapDef()) return TEXT("ParameterMap");
+		if (TypeDef == FNiagaraTypeDefinition::GetGenericNumericDef()) return TEXT("Numeric");
+		if (TypeDef == FNiagaraTypeDefinition::GetWildcardDef()) return TEXT("Wildcard");
+		if (TypeDef == FNiagaraTypeDefinition::GetHalfDef()) return TEXT("Half");
+		if (TypeDef == FNiagaraTypeDefinition::GetHalfVec2Def()) return TEXT("HalfVec2");
+		if (TypeDef == FNiagaraTypeDefinition::GetHalfVec3Def()) return TEXT("HalfVec3");
+		if (TypeDef == FNiagaraTypeDefinition::GetHalfVec4Def()) return TEXT("HalfVec4");
+		if (TypeDef == FNiagaraTypeDefinition::GetIDDef()) return TEXT("NiagaraID");
+		if (TypeDef == FNiagaraTypeDefinition::GetRandInfoDef()) return TEXT("NiagaraRandInfo");
 		if (TypeDef.IsEnum() && TypeDef.GetEnum()) return TypeDef.GetEnum()->GetPathName();
 		// Always check IsDataInterface() before IsUObject().
 		if (TypeDef.IsDataInterface() && TypeDef.GetClass()) return TypeDef.GetClass()->GetPathName();

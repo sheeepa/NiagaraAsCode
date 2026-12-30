@@ -7,7 +7,7 @@ Complete dialect reference verified across UE 5.3–5.9+ `NiagaraDslToolset`.
 ## 1. Dual-Track Keyword Rules (Critical)
 
 `NiagaraDsl` separates grammar keywords from Niagara data keys:
-- **Bare keywords** (`:script`, `:version`, `:di-func`, `:specifiers`, `:class`, `:enabled`, `:mode`, `:name`, `:type`, `:value`, `:default`, `:interp`, `:asset`, `:inherited`, `:title`, `:code`, `:dir`, `:in`, `:usage`, `:library-visibility`, `:category`, `:description`, `:keywords`, `:source-emitter`, `:source-event`, `:execution-mode`, `:spawn-number`, `:max-events`, `:random-spawn`, `:min-spawn-number`, `:update-initial-values`, `:values`, `:curve`, `:color-curve`, `:curves`, `:binding`, `:options`, `:selector`, `:enum`, `:constant`, `:expose-as-pin`, `:editor-only`, `:emit-message`, `:severity`, `:iterations`, `:continue`, `:dataset`, `:dataset-type`, `:event`, `:struct`, `:condition`, `:significance-handler`, `:namespace`, `:material-collection`, `:collection`) are **fixed DSL grammar keys**.
+- **Bare keywords** (`:script`, `:version`, `:di-func`, `:specifiers`, `:class`, `:enabled`, `:mode`, `:name`, `:type`, `:value`, `:default`, `:interp`, `:asset`, `:inherited`, `:title`, `:code`, `:virtual-includes`, `:absolute-includes`, `:dir`, `:in`, `:usage`, `:library-visibility`, `:category`, `:description`, `:keywords`, `:source-emitter`, `:source-event`, `:execution-mode`, `:spawn-number`, `:max-events`, `:random-spawn`, `:min-spawn-number`, `:update-initial-values`, `:values`, `:curve`, `:color-curve`, `:curves`, `:binding`, `:options`, `:selector`, `:enum`, `:constant`, `:expose-as-pin`, `:editor-only`, `:emit-message`, `:severity`, `:iterations`, `:continue`, `:dataset`, `:dataset-type`, `:event`, `:struct`, `:condition`, `:significance-handler`, `:namespace`, `:material-collection`, `:collection`) are **fixed DSL grammar keys**.
 - **Backticked keywords** (`:`Lifetime``, `:`Color``, `:`Material``, `:`ColorBinding``, `:`SimTarget``, `:`IterationSource``) are **Niagara module inputs, UProperties, or renderer attribute bindings**.
 - **Meta keywords (`:!`)**: Never invent custom `:!` keys. The **only** supported `:!` form is top-level deletion tombstones:
   - `(emitter `OldEmitter` :!delete)`
@@ -147,7 +147,9 @@ All 19 concrete 2D graph node types inside `(scratch-pad `Name` ...)` and standa
 
 ### Multi-Line `CustomHlsl` Node
 ```lisp
-(bind `hlsl_1` (`CustomHlsl` :title "ComputeSwirl" :code "float3 r = float3(Pos.x, Pos.y, 0.0);
+(bind `hlsl_1` (`CustomHlsl` :title "ComputeSwirl"
+  :virtual-includes ["/Project/Shaders/MyCommon.ush"]
+  :code "float3 r = float3(Pos.x, Pos.y, 0.0);
 float d = max(length(r), 1.0);
 OutVel = Vel + (float3(-r.y, r.x, 0.0) / d) * Strength * Dt;"
   (pin `Pos` :dir "in" :type "Position" :value `get_1.Particles.Position`)
@@ -156,6 +158,7 @@ OutVel = Vel + (float3(-r.y, r.x, 0.0) / d) * Strength * Dt;"
   (pin `Strength` :dir "in" :type "Float" :value `get_1.Module.SwirlStrength`)
   (pin `OutVel` :dir "out" :type "Vector")))
 ```
+- Optional shader header lists `:virtual-includes [...]` (UE virtual shader paths such as `"/Plugin/..."` or `"/Project/..."`) and `:absolute-includes [...]` (disk paths) are emitted when non-empty and validated during compile.
 - Wire output `PinName` of bound node `id` as `` `id.PinName` `` (or bare `` `id` `` for single-output nodes like `MapSet`).
 
 ### `StaticSwitch` Node (Compile-Time Branch)
@@ -170,18 +173,19 @@ OutVel = Vel + (float3(-r.y, r.x, 0.0) / d) * Strength * Dt;"
   `(module `NM_MyModule` :script "/Game/VFX/NM_MyModule.NM_MyModule" :`UseOrbitMode` false)`
 
 ### Data Interface Member `FunctionCall` & Script Versioning
-- **Data Interface member calls** inside `(scratch-pad ...)` / `(script ...)` (e.g. `DataChannelRead::Read`, `Grid2D::Sample`):
+- **Data Interface member calls** inside `(scratch-pad ...)` / `(script ...)` (e.g. `DataChannelRead::Read`, `DataChannelWrite::Append`, `Grid2D::Sample`):
   ```lisp
-  (bind `fn_1` (`FunctionCall` :di-func "Read"
-    (pin `DataChannel interface` :dir "in" :type "/Script/Niagara.NiagaraDataInterfaceDataChannelRead" :value `get_1.Module.Data Channel`)
-    (pin `Index` :dir "in" :type "Int32" :value `get_1.Module.Read Index`)
-    (pin `Success` :dir "out" :type "Bool")
-    (pin `Position` :dir "out" :type "Position")))
+  (bind `fn_1` (`FunctionCall` :di-func "Append" :in `in_1`
+    (pin `DataChannel interface` :dir "in" :type "/Script/Niagara.NiagaraDataInterfaceDataChannelWrite" :value `get_1.Module.Data Channel`)
+    (pin `Emit` :dir "in" :type "Bool" :value true)
+    (pin `Position` :dir "in" :type "Position" :value `get_1.Particles.Position`)
+    (pin `Success` :dir "out" :type "Bool")))
   ```
+  - For DI functions with a `ParameterMap` Exec pin (e.g., `DataChannelWrite::Append` / `Write`), wire the incoming Exec chain via `:in <PinRef>` and reference its outgoing Exec pin as `` `fn_1.ParameterMap` `` (or bare `` `fn_1` `` when it is the sole output).
 - **Non-exposed script versions** on `(module ...)`, `(dynamic ...)`, or script `(FunctionCall ...)`:
   When a versioned module/dynamic-input uses a version other than UE's default exposed version, `Read` emits `:version "Major.Minor"` (e.g. `:version "2.0"`). Preserve `:version` when copying or rebuilding legacy/versioned modules.
-- **Standalone `UNiagaraEmitter` embedded Scratch Pads**:
-  Standalone emitter `.ndsl` documents may include one or more top-level `(scratch-pad ...)` entries ahead of `(emitter ...)`.
+- **System & Emitter-Private Scratch Pads**:
+  `Read` automatically collects embedded scratch-pad scripts from `System.ScratchPadScripts`, emitter-private `ScratchPads`, and `ParentScratchPads` as top-level `(scratch-pad ...)` blocks (disambiguating name collisions as `<EmitterName>_<ScriptName>`) and rewrites module `:script` references to `"scratch-pad/<Name>"`. Never point `:script` at an external asset's private subobject path.
 
 ---
 
@@ -255,3 +259,4 @@ Stateless emitters use `(emitter `Name` :mode "Stateless" ...)` with `(spawn-inf
 9. **Inherited Module Protection**: Deleting or reordering `:inherited true` modules/renderers fails safely. Toggle `:enabled false` or override inputs instead.
 10. **CustomHlsl Pin Name Matching**: Every `(pin `VarName` :dir "in"|"out" ...)` name must match the exact HLSL identifier inside `:code "..."`. Literal newlines inside quotes are valid and preferred.
 11. **Stale `Revision` on `Edit`**: If the asset changed in UE since your last `Read`, `Edit` rejects with a revision mismatch. Call `Read(AssetPath, Scope)` again and reapply your `Edit`.
+12. **Canonical Type Names (Never `RegisteredTypeIndex`)**: Type definition handles inside reflected structs (e.g. `FNiagaraParameterBinding::AliasedParameter`, `FNiagaraVariableBase::TypeDefHandle`) always serialize as canonical Niagara type strings (`"Float"`, `"Vector"`, `"/Script/..."`), never process-local integer `RegisteredTypeIndex` values. Legacy `(struct :RegisteredTypeIndex N)` forms are explicitly rejected to prevent cross-session crashes.

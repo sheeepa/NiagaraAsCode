@@ -7,8 +7,10 @@
 1. **Transactional Rollback on `Write` / `Edit`**:
    - Both `Write` and `Edit` validate VM & Niagara-HLSL translation inside a transaction.
    - If any parse, semantic, or compile error is introduced, the asset is automatically rolled back to its prior state. Fix the reported error and retry.
-2. **Explicit GPU Shader Compilation**:
+2. **Explicit GPU Shader Compilation & Standalone GPU-Only Modules**:
    - Call `Compile(AssetPath, bWaitForGPUShaders=true, bForce=false)` after modifying GPU emitters, Simulation Stages, Scratch Pads, or HLSL expressions.
+   - When `bWaitForGPUShaders=true`, the toolset drains and verifies every enabled GPU emitter's compute shader map (`FNiagaraShader`), returning `bSuccess == false` and exact HLSL compiler diagnostics if shader compilation fails.
+   - For standalone GPU-only `UNiagaraScript` assets (for example, modules that call GPU-only Data Interfaces or use `:virtual-includes` / `:absolute-includes` shader headers), `Compile` and `Write` validate graph/translator errors and shader include file resolution while surfacing an advisory warning when CPU Vector VM compilation does not apply; full GPU compute shader codegen is verified when mounted in a GPU emitter.
    - Confirm `bSuccess == true` and `Errors` is empty before considering an asset ready or taking screenshots.
 3. **Byte-Idempotence & Warning Check**:
    - Inspect `Warnings` returned by `Write` / `Edit` (e.g., upsert warnings about omitted emitters or unresolved overrides).

@@ -69,6 +69,7 @@ containers using GraphDsl `bind` statements, then mount them in any emitter via 
         (pin `Particles.Velocity` :type "Vector")
         (pin `Module.SwirlStrength` :type "Float" :default 140.0)))
       (bind `hlsl_1` (`CustomHlsl` :title "ComputeSpiral"
+        :virtual-includes ["/Plugin/MyPlugin/Private/MyHelpers.ush"] ; optional virtual/absolute HLSL includes
         :code "float3 r = float3(-Pos.y, Pos.x, 0.0);\nOutVel = Vel + normalize(r + 1e-5) * Strength;"
         (pin `Pos` :dir "in" :type "Position" :value `get_1.Particles.Position`)
         (pin `Vel` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`)
@@ -259,8 +260,11 @@ COMPILATION WORKFLOW
 
     Write/Edit validates VM & Niagara-HLSL translation synchronously inside the transaction and
     rolls back automatically if new compile errors are introduced. For GPU emitters or custom
-    HLSL expressions, call `Compile(AssetPath, bWaitForGPUShaders=true)` to finish GPU compute
-    shader compilation before testing visually.
+    HLSL expressions, call `Compile(AssetPath, bWaitForGPUShaders=true)` to finish and verify GPU
+    compute shader compilation (shader map validity and HLSL compiler diagnostics) before testing
+    visually. Standalone GPU-only scripts (e.g. SimulationStage-only `:supported-usage 128`) are
+    validated for Niagara graph, include-path, and HLSL translation without false CPU Vector VM
+    rejections; compile a host GPU system with `bWaitForGPUShaders=true` for full GPU shader checks.
 )NDSL"));
 		return Docs;
 	}

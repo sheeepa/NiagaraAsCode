@@ -327,7 +327,7 @@ namespace UE::GraphDsl::Props
 			for (TFieldIterator<FProperty> It(Struct); It; ++It)
 			{
 				const FProperty* Field = *It;
-				if (ShouldSkipStructField(Field) || !Field->HasAnyPropertyFlags(CPF_Edit | CPF_BlueprintVisible))
+				if (ShouldSkipStructField(Field))
 				{
 					continue;
 				}

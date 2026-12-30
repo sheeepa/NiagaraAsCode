@@ -128,10 +128,10 @@ Configure under **Project Settings → Plugins → Niagara DSL** (`UNiagaraDslSe
 
 ## Verification
 
-- **4-Engine Automation Matrix (`UE 5.3` / `UE 5.7` / `UE 5.8` / `UE 5.9`)**: `Automation RunTests NiagaraDsl.` — **32/32** suites passing (`8/8` per engine: Vocabulary, Round-Trip & Rollback, Reorder/UserVars/Events/SimStages, ScratchPad & CustomHLSL, Stateless Lightweight Emitters, Persistent Comments / StaticSwitch / Standalone Assets / Git Disk Sync, Complete 100% `UNiagaraNode` 2D Graph Coverage, and Full Reflected Settings / Scalability / EffectType / ParameterCollection / NPCI / DataChannel).
+- **Multi-Engine Automation Matrix (`UE 5.3` / `UE 5.8` / `UE 5.9`)**: `Automation RunTests NiagaraDsl.` — **12/12** suites passing per engine across both `NiagaraDslBackend_Compat` and `NiagaraDslBackend_UE59`: Vocabulary, Round-Trip & Rollback, Reorder/UserVars/Events/SimStages, ScratchPad & CustomHLSL, Stateless Lightweight Emitters, Persistent Comments / StaticSwitch / Standalone Assets / Git Disk Sync, Complete 100% `UNiagaraNode` 2D Graph Coverage, Full Reflected Settings / Scalability / EffectType / ParameterCollection / NPCI / DataChannel, and 4 Phase 8 production-hardening regressions (canonical `FNiagaraTypeDefinitionHandle` serialization, real GPU compute shader compile failure detection, standalone GPU-only module `:virtual-includes` / `:absolute-includes` & DI Exec/variadic pins, and emitter-private `ScratchPads` / `ParentScratchPads` remapping + real `UPackage::Save`).
 - **Live HTTP `/mcp` E2E**: Verified full `initialize` / `tools/list` / `CreateSystem` / `Write` / `Read` / `Edit` / broken-HLSL rollback / `Compile` / `ExportToFile` / `DELETE` flow on UE 5.3, UE 5.8 (embedded MCP), and UE 5.9 (native MCP).
 - **UE 5.9 Stock Corpus Stress Test**: Verified against 116 built-in UE 5.9 Niagara Systems, Emitters, and Scripts (`Read`: 116/116, `Copy Round-Trip`: 76/76 Systems & Emitters byte-idempotent on 1st pass).
-- **Standalone Packaging**: Verified clean via `RunUAT.bat BuildPlugin -TargetPlatforms=Win64` across all 4 engines (`-StrictIncludes` verified on UE 5.7, UE 5.8, and UE 5.9).
+- **Standalone Packaging**: Verified clean via `RunUAT.bat BuildPlugin -TargetPlatforms=Win64` across UE 5.3, UE 5.7, UE 5.8, and UE 5.9 (`-StrictIncludes` verified on UE 5.7, UE 5.8, and UE 5.9).
 
 ---
 

@@ -7,6 +7,11 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "EdGraphSchema_Niagara.h"
+#include "Logging/LogScopedVerbosityOverride.h"
+#include "Logging/LogSuppressionInterface.h"
+#include "Misc/CoreMisc.h"
+#include "Misc/OutputDeviceNull.h"
+#include "Misc/Paths.h"
 #include "NiagaraDataInterface.h"
 #include "NiagaraEditorModule.h"
 #include "NiagaraEditorUtilities.h"
@@ -19,17 +24,20 @@
 #endif
 #include "NiagaraGraph.h"
 #include "NiagaraNodeAssignment.h"
+#include "NiagaraNodeCustomHlsl.h"
 #include "NiagaraNodeFunctionCall.h"
 #include "NiagaraNodeInput.h"
 #include "NiagaraNodeOutput.h"
 #include "NiagaraRendererProperties.h"
 #include "NiagaraScript.h"
 #include "NiagaraScriptSource.h"
+#include "NiagaraShared.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraStackEditorData.h"
 #include "NiagaraSystem.h"
 #include "NiagaraSystemEditorData.h"
 #include "NiagaraSystemFactoryNew.h"
+#include "ShaderCore.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
@@ -171,6 +179,95 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			case ENiagaraScriptCompileStatus::NCS_UpToDateWithWarnings: return TEXT("UpToDateWithWarnings");
 			case ENiagaraScriptCompileStatus::NCS_ComputeUpToDateWithWarnings: return TEXT("ComputeUpToDateWithWarnings");
 			default: return TEXT("Unknown");
+			}
+		}
+
+		bool IsVectorVmBackendFailureEvent(const FNiagaraCompileEvent& Event)
+		{
+			if (Event.Severity != FNiagaraCompileEventSeverity::Error)
+			{
+				return false;
+			}
+			// FHlslNiagaraCompiler::Error() emits node-less, pin-less events wrapping FShaderDiagnosticInfo output.
+			if (Event.NodeGuid.IsValid() || Event.PinGuid.IsValid())
+			{
+				return false;
+			}
+			// Match UE's exact localized prefix for NiagaraCompiler::VectorVMCompileErrorMessageFormat
+			// across all UE 5.3-5.9+ versions and all editor locales (en, zh-Hans, ja, ko, etc.).
+			const FString LocalizedVmPrefix = FText::Format(
+				NSLOCTEXT("NiagaraCompiler", "VectorVMCompileErrorMessageFormat", "The Vector VM compile failed.  Errors:\n{0}"),
+				FText::GetEmpty()).ToString().TrimEnd();
+			if (!LocalizedVmPrefix.IsEmpty() && Event.Message.StartsWith(LocalizedVmPrefix, ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+			if (Event.Message.StartsWith(TEXT("The Vector VM compile failed"), ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+			return Event.Message.Contains(TEXT("Shader FNiagaraShader"), ESearchCase::CaseSensitive)
+				|| Event.Message.Contains(TEXT("NiagaraEmitterInstanceShader.usf"), ESearchCase::IgnoreCase)
+				|| Event.Message.Contains(TEXT("NiagaraEmitterInstance.ush"), ESearchCase::IgnoreCase)
+				|| (Event.Message.Contains(TEXT("VM"), ESearchCase::CaseSensitive)
+					&& Event.Message.Contains(TEXT("ShaderDebugInfo"), ESearchCase::IgnoreCase));
+		}
+
+		void ValidateCustomHlslIncludeFiles(const UNiagaraScript& Script, TArray<FString>& OutErrors)
+		{
+			const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script.GetLatestSource());
+			const UNiagaraGraph* Graph = Source ? Source->NodeGraph : nullptr;
+			if (!Graph)
+			{
+				return;
+			}
+			for (const UEdGraphNode* Node : Graph->Nodes)
+			{
+				const UNiagaraNodeCustomHlsl* HlslNode = Cast<UNiagaraNodeCustomHlsl>(Node);
+				if (!HlslNode)
+				{
+					continue;
+				}
+				if (const FArrayProperty* VirtProp = FindFProperty<FArrayProperty>(UNiagaraNodeCustomHlsl::StaticClass(), TEXT("VirtualIncludeFilePaths")))
+				{
+					if (const FStrProperty* StrInner = CastField<FStrProperty>(VirtProp->Inner))
+					{
+						FScriptArrayHelper_InContainer Helper(VirtProp, HlslNode);
+						for (int32 i = 0; i < Helper.Num(); ++i)
+						{
+							const FString VirtPath = StrInner->GetPropertyValue(Helper.GetRawPtr(i));
+							if (VirtPath.IsEmpty()) continue;
+							const FString RealPath = GetShaderSourceFilePath(VirtPath);
+							if (RealPath.IsEmpty() || !FPaths::FileExists(RealPath))
+							{
+								OutErrors.Add(FString::Printf(
+									TEXT("[%s] CustomHLSL virtual include file not found: '%s'."),
+									*Script.GetName(), *VirtPath));
+							}
+						}
+					}
+				}
+				if (const FArrayProperty* AbsProp = FindFProperty<FArrayProperty>(UNiagaraNodeCustomHlsl::StaticClass(), TEXT("AbsoluteIncludeFilePaths")))
+				{
+					if (const FStructProperty* StructInner = CastField<FStructProperty>(AbsProp->Inner))
+					{
+						if (const FStrProperty* FilePathProp = FindFProperty<FStrProperty>(StructInner->Struct, TEXT("FilePath")))
+						{
+							FScriptArrayHelper_InContainer Helper(AbsProp, HlslNode);
+							for (int32 i = 0; i < Helper.Num(); ++i)
+							{
+								const FString AbsPath = FilePathProp->GetPropertyValue_InContainer(Helper.GetRawPtr(i));
+								if (AbsPath.IsEmpty()) continue;
+								if (!FPaths::FileExists(AbsPath))
+								{
+									OutErrors.Add(FString::Printf(
+										TEXT("[%s] CustomHLSL absolute include file not found: '%s'."),
+										*Script.GetName(), *AbsPath));
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 
@@ -785,6 +882,31 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			return nullptr;
 		}
 
+		// Preserve custom/remapped module display names (AddScriptModuleToStack calls SuggestName with bForceSuggestion=false,
+		// which ignores names that differ from ModuleScript.GetName(), and SuggestName itself is unexported).
+		if (!SuggestedName.IsEmpty() && !NewNode->GetFunctionName().Equals(SuggestedName, ESearchCase::CaseSensitive))
+		{
+			if (FStrProperty* NameProp = FindFProperty<FStrProperty>(UNiagaraNodeFunctionCall::StaticClass(), TEXT("FunctionDisplayName")))
+			{
+				TSet<FName> ExistingNames;
+				if (UNiagaraGraph* NodeGraph = NewNode->GetNiagaraGraph())
+				{
+					TArray<UNiagaraNodeFunctionCall*> SiblingCalls;
+					NodeGraph->GetNodesOfClass(SiblingCalls);
+					for (const UNiagaraNodeFunctionCall* Sibling : SiblingCalls)
+					{
+						if (Sibling && Sibling != NewNode)
+						{
+							ExistingNames.Add(FName(*Sibling->GetFunctionName()));
+						}
+					}
+				}
+				const FString UniqueDisplayName = FNiagaraUtilities::GetUniqueName(FName(*SuggestedName), ExistingNames).ToString();
+				NewNode->Modify();
+				NameProp->SetPropertyValue_InContainer(NewNode, UniqueDisplayName);
+			}
+		}
+
 		ScriptGroup.RefreshChildren();
 
 		TArray<UNiagaraStackModuleItem*> Modules;
@@ -1331,6 +1453,7 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		case ENiagaraScriptUsage::ParticleUpdateScript: return TEXT("ParticleUpdate");
 		case ENiagaraScriptUsage::ParticleEventScript: return TEXT("ParticleEvent");
 		case ENiagaraScriptUsage::ParticleSimulationStageScript: return TEXT("SimulationStage");
+		case ENiagaraScriptUsage::ParticleGPUComputeScript: return TEXT("ParticleGPUCompute");
 		default: return TEXT("UnknownStage");
 		}
 	}
@@ -1391,6 +1514,23 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			if (!Loaded)
 			{
 				OutError = FString::Printf(TEXT("Could not load Niagara script at '%s'."), *PathOrShortName);
+				return false;
+			}
+			// Never allow a cross-package reference to a private embedded script (e.g. another System's or Emitter's
+			// ScratchPad/ParentScratchPad), which compiles in-memory but fails SavePackage ("Illegal reference to private object").
+			const bool bIsPrivateSubobject =
+				!Loaded->HasAnyFlags(RF_Public)
+				|| Loaded->GetOuter() != Loaded->GetOutermost()
+				|| Loaded->GetTypedOuter<UNiagaraSystem>() != nullptr
+				|| Loaded->GetTypedOuter<UNiagaraEmitter>() != nullptr;
+			const bool bSamePackage = ContextSystem && (Loaded->GetOutermost() == ContextSystem->GetOutermost());
+			if (bIsPrivateSubobject && !bSamePackage)
+			{
+				OutError = FString::Printf(
+					TEXT("Refusing to reference private embedded Niagara script '%s' from another package (saving would fail with 'Illegal reference to private object'). Define it as a local (scratch-pad `%s` ...) and use `:script \"scratch-pad/%s\"` instead."),
+					*Loaded->GetPathName(),
+					*Loaded->GetName(),
+					*Loaded->GetName());
 				return false;
 			}
 			if (Loaded->GetUsage() != ExpectedUsage)
@@ -1586,6 +1726,71 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		return false;
 	}
 
+	bool IsGpuOnlyStandaloneScript(const UNiagaraScript& Script)
+	{
+		if (!Script.IsStandaloneScript())
+		{
+			return false;
+		}
+#if WITH_EDITORONLY_DATA
+		if (const FVersionedNiagaraScriptData* ScriptData = Script.GetLatestScriptData())
+		{
+			constexpr int32 GpuOnlyUsageMask =
+				(1 << static_cast<int32>(ENiagaraScriptUsage::ParticleSimulationStageScript))
+				| (1 << static_cast<int32>(ENiagaraScriptUsage::ParticleGPUComputeScript));
+			if (ScriptData->ModuleUsageBitmask != 0 && (ScriptData->ModuleUsageBitmask & ~GpuOnlyUsageMask) == 0)
+			{
+				return true;
+			}
+		}
+#endif
+		const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script.GetLatestSource());
+		const UNiagaraGraph* Graph = Source ? Source->NodeGraph : nullptr;
+		if (!Graph)
+		{
+			return false;
+		}
+		const UEdGraphSchema_Niagara* Schema = GetDefault<UEdGraphSchema_Niagara>();
+		for (const UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (!Node)
+			{
+				continue;
+			}
+			if (const UNiagaraNodeFunctionCall* CallNode = Cast<UNiagaraNodeFunctionCall>(Node))
+			{
+				if (!CallNode->FunctionScript && CallNode->Signature.IsValid()
+					&& CallNode->Signature.bSupportsGPU && !CallNode->Signature.bSupportsCPU)
+				{
+					return true;
+				}
+			}
+			if (Schema)
+			{
+				for (const UEdGraphPin* Pin : Node->Pins)
+				{
+					if (!Pin) continue;
+					const FNiagaraTypeDefinition TypeDef = Schema->PinToTypeDefinition(Pin);
+					if (TypeDef.IsDataInterface())
+					{
+						if (const UClass* DIClass = TypeDef.GetClass())
+						{
+							if (const UNiagaraDataInterface* CDO = Cast<UNiagaraDataInterface>(DIClass->GetDefaultObject()))
+							{
+								if (CDO->CanExecuteOnTarget(ENiagaraSimTarget::GPUComputeSim)
+									&& !CDO->CanExecuteOnTarget(ENiagaraSimTarget::CPUSim))
+								{
+									return true;
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
 	int32 CountCurrentEmitterCompileErrors(UNiagaraEmitter& Emitter)
 	{
 		int32 ErrorCount = 0;
@@ -1618,15 +1823,27 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 	int32 CountCurrentScriptCompileErrors(UNiagaraScript& Script)
 	{
 		const FNiagaraVMExecutableData& ExecData = Script.GetVMExecutableData();
+		const bool bGpuOnly = IsGpuOnlyStandaloneScript(Script);
 		int32 ScriptErrs = 0;
+		bool bSkippedGpuOnlyVmError = false;
+#if WITH_EDITORONLY_DATA
+		const bool bHasHlslTranslation = !ExecData.LastHlslTranslation.IsEmpty();
+#else
+		const bool bHasHlslTranslation = true;
+#endif
 		for (const FNiagaraCompileEvent& Ev : ExecData.LastCompileEvents)
 		{
 			if (Ev.Severity == FNiagaraCompileEventSeverity::Error)
 			{
+				if (bGpuOnly && IsVectorVmBackendFailureEvent(Ev) && bHasHlslTranslation)
+				{
+					bSkippedGpuOnlyVmError = true;
+					continue;
+				}
 				++ScriptErrs;
 			}
 		}
-		if (ExecData.LastCompileStatus == ENiagaraScriptCompileStatus::NCS_Error && ScriptErrs == 0)
+		if (!bSkippedGpuOnlyVmError && ExecData.LastCompileStatus == ENiagaraScriptCompileStatus::NCS_Error && ScriptErrs == 0)
 		{
 			ScriptErrs = 1;
 		}
@@ -1668,6 +1885,47 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 					break;
 				}
 				System.WaitForCompilationComplete(/*bIncludingGPUShaders=*/true, /*bShowProgress=*/false);
+			}
+
+			// Explicitly drain any GPU compute shader compilation jobs that started during or after Apply().
+			for (const FNiagaraEmitterHandle& Handle : System.GetEmitterHandles())
+			{
+				if (!Handle.GetIsEnabled() || IsStatelessEmitter(Handle))
+				{
+					continue;
+				}
+				if (FVersionedNiagaraEmitterData* EmitterData = Handle.GetEmitterData())
+				{
+					if (EmitterData->SimTarget == ENiagaraSimTarget::GPUComputeSim)
+					{
+						if (UNiagaraScript* GpuScript = EmitterData->GetGPUComputeScript())
+						{
+							if (FNiagaraShaderScript* ShaderScript = GpuScript->GetRenderThreadScript())
+							{
+								if (!ShaderScript->IsCompilationFinished())
+								{
+									ShaderScript->FinishCompilation();
+								}
+#if WITH_EDITOR
+								// If VM translation succeeded and no shader map or errors exist yet, ensure GPU shaders are cached.
+								if (GpuScript->CanBeRunOnGpu()
+									&& !ShaderScript->IsShaderMapComplete()
+									&& ShaderScript->GetCompileErrors().IsEmpty())
+								{
+									GpuScript->CacheResourceShadersForRendering(/*bRegenerateId=*/false, /*bForceRecompile=*/bForce);
+									if (FNiagaraShaderScript* RefreshedScript = GpuScript->GetRenderThreadScript())
+									{
+										if (!RefreshedScript->IsCompilationFinished())
+										{
+											RefreshedScript->FinishCompilation();
+										}
+									}
+								}
+#endif
+							}
+						}
+					}
+				}
 			}
 		}
 
@@ -1715,6 +1973,86 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 			{
 				OutResult.Errors.Add(FString::Printf(TEXT("[%s] Script compilation failed with no detailed event message."), *Pair.Key));
 			}
+
+			// When waiting for GPU shaders, also verify the actual GPU compute shader map & compiler diagnostics
+			// (GetVMExecutableData() only reflects Niagara-to-HLSL translation, NOT DXC/FXC/compute shader compilation).
+			const FVersionedNiagaraEmitterData* OwnerEmitterData = Script->GetOuterEmitter().GetEmitterData();
+			const bool bOwnerSupportsGpu = OwnerEmitterData && OwnerEmitterData->SimTarget == ENiagaraSimTarget::GPUComputeSim;
+			if (bWaitForGPUShaders
+				&& Script->GetUsage() == ENiagaraScriptUsage::ParticleGPUComputeScript
+				&& bOwnerSupportsGpu
+				&& ExecData.LastCompileStatus != ENiagaraScriptCompileStatus::NCS_Error)
+			{
+				FNiagaraShaderScript* ShaderScript = Script->GetRenderThreadScript();
+				if (ShaderScript && !ShaderScript->IsCompilationFinished())
+				{
+					ShaderScript->FinishCompilation();
+				}
+
+				if (Script->CanBeRunOnGpu())
+				{
+					const FNiagaraShaderMap* ShaderMap = ShaderScript ? ShaderScript->GetGameThreadShaderMap() : nullptr;
+					const bool bShaderMapValid = ShaderScript && ShaderScript->IsShaderMapComplete() && ShaderMap != nullptr && ShaderMap->IsValid();
+
+#if WITH_EDITOR
+					static const TArray<FString> EmptyShaderErrors;
+					const TArray<FString>& ShaderErrors = ShaderScript ? ShaderScript->GetCompileErrors() : EmptyShaderErrors;
+					auto UnmangleShaderDiagnostic = [](const FString& In) -> FString
+					{
+						// UNiagaraScript::ProcessCompilationErrors replaces "Error" with "Err0r" to avoid log scrapers.
+						return In.Replace(TEXT("Err0r"), TEXT("Error"), ESearchCase::CaseSensitive);
+					};
+#endif
+
+					if (!bShaderMapValid)
+					{
+						bAnyError = true;
+						WorstStatus = ENiagaraScriptCompileStatus::NCS_Error;
+						bool bAddedError = false;
+#if WITH_EDITOR
+						for (const FString& ShaderErr : ShaderErrors)
+						{
+							if (!ShaderErr.IsEmpty())
+							{
+								OutResult.Errors.Add(FString::Printf(TEXT("[%s] %s"), *Pair.Key, *UnmangleShaderDiagnostic(ShaderErr)));
+								bAddedError = true;
+							}
+						}
+#endif
+						if (!bAddedError)
+						{
+							OutResult.Errors.Add(FString::Printf(
+								TEXT("[%s] GPU compute shader compilation failed (no valid shader map was produced)."),
+								*Pair.Key));
+						}
+					}
+#if WITH_EDITOR
+					else if (!ShaderErrors.IsEmpty())
+					{
+						for (const FString& ShaderWarn : ShaderErrors)
+						{
+							if (!ShaderWarn.IsEmpty())
+							{
+								bAnyWarning = true;
+								OutResult.Warnings.Add(FString::Printf(TEXT("[%s] %s"), *Pair.Key, *UnmangleShaderDiagnostic(ShaderWarn)));
+							}
+						}
+						if (WorstStatus == ENiagaraScriptCompileStatus::NCS_UpToDate)
+						{
+							WorstStatus = ENiagaraScriptCompileStatus::NCS_ComputeUpToDateWithWarnings;
+						}
+					}
+#endif
+				}
+				else if (!ExecData.LastHlslTranslationGPU.IsEmpty())
+				{
+					bAnyError = true;
+					WorstStatus = ENiagaraScriptCompileStatus::NCS_Error;
+					OutResult.Errors.Add(FString::Printf(
+						TEXT("[%s] GPU compute script cannot execute on GPU (incompatible DataInterface or invalid compiled VM data)."),
+						*Pair.Key));
+				}
+			}
 		}
 
 		OutResult.bSuccess = !bAnyError;
@@ -1748,18 +2086,89 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		OutResult = FNiagaraDslCompileResult();
 		OutResult.CompiledScripts = 1;
 
-		Script.RequestCompile(Script.GetExposedVersion().VersionGuid, bForce);
+		const bool bGpuOnly = IsGpuOnlyStandaloneScript(Script);
+		{
+#if !NO_LOGGING
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 9)
+			TOptional<FLogScopedVerbosityOverride> SuppressGpuOnlyVmLog;
+			if (bGpuOnly)
+			{
+				if (FLogSuppressionInterface* LogSupp = FLogSuppressionInterface::TryGet())
+				{
+					if (const FLogCategoryBase* CompilerCat = LogSupp->FindCategory(FName(TEXT("LogNiagaraCompiler"))))
+					{
+						// UNiagaraScript::RequestCompile() always invokes the CPU Vector VM backend on standalone
+						// Modules, logging a spurious LogNiagaraCompiler Error for GPU-only scripts even when graph
+						// and HLSL translation succeeded. Translator diagnostics remain untouched in LastCompileEvents.
+						SuppressGpuOnlyVmLog.Emplace(const_cast<FLogCategoryBase*>(CompilerCat), ELogVerbosity::Fatal);
+					}
+				}
+			}
+#else
+			struct FScopedLegacyLogCmdGuard
+			{
+				bool bActive = false;
+				explicit FScopedLegacyLogCmdGuard(bool bInEnable) : bActive(bInEnable)
+				{
+					if (bActive)
+					{
+						FOutputDeviceNull NullAr;
+						FSelfRegisteringExec::StaticExec(nullptr, TEXT("log LogNiagaraCompiler off"), NullAr);
+					}
+				}
+				~FScopedLegacyLogCmdGuard()
+				{
+					if (bActive)
+					{
+						FOutputDeviceNull NullAr;
+						FSelfRegisteringExec::StaticExec(nullptr, TEXT("log LogNiagaraCompiler default"), NullAr);
+					}
+				}
+			};
+			FScopedLegacyLogCmdGuard SuppressGpuOnlyVmLog(bGpuOnly);
+#endif
+#endif
+			Script.RequestCompile(Script.GetExposedVersion().VersionGuid, bForce);
+		}
 
 		const FNiagaraVMExecutableData& ExecData = Script.GetVMExecutableData();
-		bool bAnyError = (ExecData.LastCompileStatus == ENiagaraScriptCompileStatus::NCS_Error);
+
+		bool bAnyError = false;
 		bool bAnyWarning = (ExecData.LastCompileStatus == ENiagaraScriptCompileStatus::NCS_UpToDateWithWarnings
 			|| ExecData.LastCompileStatus == ENiagaraScriptCompileStatus::NCS_ComputeUpToDateWithWarnings);
 
+		TArray<FString> IncludeErrors;
+		ValidateCustomHlslIncludeFiles(Script, IncludeErrors);
+		if (!IncludeErrors.IsEmpty())
+		{
+			bAnyError = true;
+			OutResult.Errors.Append(IncludeErrors);
+		}
+
 		int32 ScriptErrorEvents = 0;
+		bool bSkippedGpuOnlyVmError = false;
+#if WITH_EDITORONLY_DATA
+		const bool bHasHlslTranslation = !ExecData.LastHlslTranslation.IsEmpty();
+#else
+		const bool bHasHlslTranslation = true;
+#endif
 		for (const FNiagaraCompileEvent& Event : ExecData.LastCompileEvents)
 		{
 			if (Event.Severity == FNiagaraCompileEventSeverity::Error)
 			{
+				// UE's UNiagaraScript::RequestCompile always invokes the CPU Vector VM (ES 2 HLSLcc) backend
+				// for standalone Modules/Functions, which cannot compile GPU-only simulation stage intrinsics
+				// or GPU-only DataInterfaces. Keep all graph/translator errors fatal, but treat pure Vector VM
+				// backend rejections on GPU-only scripts as advisory warnings once HLSL translation succeeded.
+				if (bGpuOnly && IsVectorVmBackendFailureEvent(Event) && bHasHlslTranslation)
+				{
+					bSkippedGpuOnlyVmError = true;
+					bAnyWarning = true;
+					OutResult.Warnings.Add(FString::Printf(
+						TEXT("[%s] Standalone script targets GPU-only execution: Niagara graph and HLSL translation succeeded, but CPU Vector VM compilation is not applicable. Compile a host GPU UNiagaraSystem with bWaitForGPUShaders=true to validate GPU compute shaders."),
+						*Script.GetName()));
+					continue;
+				}
 				++ScriptErrorEvents;
 				bAnyError = true;
 				OutResult.Errors.Add(FString::Printf(TEXT("[%s] %s"), *Script.GetName(), *Event.Message));
@@ -1770,8 +2179,9 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 				OutResult.Warnings.Add(FString::Printf(TEXT("[%s] %s"), *Script.GetName(), *Event.Message));
 			}
 		}
-		if (bAnyError && ScriptErrorEvents == 0)
+		if (!bSkippedGpuOnlyVmError && ExecData.LastCompileStatus == ENiagaraScriptCompileStatus::NCS_Error && ScriptErrorEvents == 0)
 		{
+			bAnyError = true;
 			const FString Msg = ExecData.ErrorMsg.IsEmpty()
 				? TEXT("Standalone script compilation failed with no detailed event message.")
 				: ExecData.ErrorMsg;
@@ -1779,8 +2189,12 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 		}
 
 		OutResult.bSuccess = !bAnyError;
-		OutResult.Status = CompileStatusToString(bAnyError ? ENiagaraScriptCompileStatus::NCS_Error
-			: (bAnyWarning ? ENiagaraScriptCompileStatus::NCS_UpToDateWithWarnings : ExecData.LastCompileStatus));
+		const ENiagaraScriptCompileStatus EffectiveStatus = bAnyError
+			? ENiagaraScriptCompileStatus::NCS_Error
+			: (bAnyWarning
+				? ENiagaraScriptCompileStatus::NCS_UpToDateWithWarnings
+				: (bSkippedGpuOnlyVmError ? ENiagaraScriptCompileStatus::NCS_UpToDateWithWarnings : ExecData.LastCompileStatus));
+		OutResult.Status = CompileStatusToString(EffectiveStatus);
 	}
 
 	void SyncDependentEmittersFromParent(UNiagaraEmitter& ParentEmitter)

@@ -10,6 +10,22 @@ class UNiagaraSystem;
 
 namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 {
+	struct FCollectedScratchPad
+	{
+		UNiagaraScript* Script = nullptr;
+		FString DslName;
+	};
+
+	/**
+	 * Collects all system- and emitter-private scratch pad scripts owned by or embedded in System
+	 * (System.ScratchPadScripts, EmitterData->ScratchPads, EmitterData->ParentScratchPads, and any
+	 * private UNiagaraScript subobject referenced by graphs inside System), assigning each unique
+	 * script pointer a deterministic, collision-free DSL scratch-pad name.
+	 */
+	void CollectSystemScratchPads(
+		const UNiagaraSystem& System,
+		TArray<FCollectedScratchPad>& OutScratchPads);
+
 	/** Finds a scratch pad script by name (with optional "scratch-pad/" prefix) on System or its emitters. */
 	UNiagaraScript* FindScratchPadScript(UNiagaraSystem& System, const FString& NameOrRef);
 
@@ -21,7 +37,8 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 		const UNiagaraSystem& ContextSystem,
 		const UNiagaraScript& Script,
 		FDslForm& OutForm,
-		FGraphDslError& OutError);
+		FGraphDslError& OutError,
+		const FString& OverrideName = FString());
 
 	/** Creates or updates a Scratch Pad UNiagaraScript from a (scratch-pad ...) FDslForm transactionally. */
 	bool LowerScratchPadScript(

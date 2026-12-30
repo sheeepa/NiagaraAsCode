@@ -9,11 +9,26 @@
 #include "NiagaraDslDomain.h"
 #include "NiagaraDslNiagaraBridge.h"
 #include "NiagaraDslToolset.h"
+#include "NiagaraDataInterfaceExport.h"
+#include "NiagaraDataInterfaceRenderTarget2D.h"
+#include "NiagaraDataInterfaceTexture.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterHandle.h"
+#include "NiagaraGraph.h"
+#include "NiagaraMeshRendererProperties.h"
 #include "NiagaraNodeFunctionCall.h"
+#include "NiagaraScratchPadContainer.h"
+#include "NiagaraScript.h"
+#include "NiagaraScriptSource.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraSystem.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/Texture.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "HAL/FileManager.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/Package.h"
+#include "UObject/SavePackage.h"
 #include "ViewModels/Stack/NiagaraStackModuleItem.h"
 #include "ViewModels/Stack/NiagaraStackScriptItemGroup.h"
 
@@ -1410,6 +1425,751 @@ namespace UE::GraphDsl::NiagaraDsl::Tests
 			TestTrue(TEXT("Stateless EmitterState Read->Write must be byte-idempotent"), SlW2.GetValue().bDslMatchesInput);
 		}
 #endif
+
+		return true;
+	}
+
+	// =========================================================================
+	// Phase 8 Regression 1 (P0_type): Stable canonical FNiagaraTypeDefinitionHandle
+	// serialization across restarts (never emit or accept process-local RegisteredTypeIndex).
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase8TypeHandleTest,
+		"NiagaraDsl.Phase8_TypeDefHandleCanonicalBindings",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase8TypeHandleTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Short);
+		const FString SrcPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_P8TypeSrc_%s"), *Suffix), TEXT("/Game/Tests"));
+		const FString DstPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_P8TypeDst_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem Src must succeed"), SrcPath.IsEmpty())
+			|| !TestFalse(TEXT("CreateSystem Dst must succeed"), DstPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		// Author a system with RT2D, Texture, Export user parameter bindings + MeshRenderer MeshParameterBinding & OverrideMaterials UserParamBinding.
+		const FString SrcDsl = TEXT(R"NDSL(
+(system `$system`
+  (user-vars
+    (var `User.TargetRT` :type "/Script/Engine.TextureRenderTarget2D")
+    (var `User.SourceTex` :type "/Script/Engine.Texture")
+    (var `User.CallbackObj` :type "/Script/CoreUObject.Object")
+    (var `User.SurfaceMesh` :type "/Script/Engine.StaticMesh")
+    (var `User.SurfaceMat` :type "/Script/Engine.MaterialInterface")
+    (var `User.RT` :type "/Script/Niagara.NiagaraDataInterfaceRenderTarget2D"
+      :default (di
+        :`Size` [64 32]
+        :`bInheritUserParameterSettings` true
+        :`RenderTargetUserParameter` (struct :`Parameter` (struct :`Name` `User.TargetRT` :`TypeDefHandle` "/Script/Engine.TextureRenderTarget2D"))))
+    (var `User.TexDI` :type "/Script/Niagara.NiagaraDataInterfaceTexture"
+      :default (di
+        :`TextureUserParameter` (struct :`Parameter` (struct :`Name` `User.SourceTex` :`TypeDefHandle` "/Script/Engine.Texture"))))
+    (var `User.ExportDI` :type "/Script/Niagara.NiagaraDataInterfaceExport"
+      :default (di
+        :`CallbackHandlerParameter` (struct :`Parameter` (struct :`Name` `User.CallbackObj` :`TypeDefHandle` "/Script/CoreUObject.Object"))))))
+
+(emitter `SurfaceMesh`
+  (settings :`bDeterminism` true :`RandomSeed` 3)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 5.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraMeshRendererProperties_0`
+    :class "NiagaraMeshRendererProperties"
+    :`bOverrideMaterials` true
+    :`Meshes` [
+      (struct
+        :`MeshParameterBinding` (struct
+          :`ResolvedParameter` (struct :`Name` `User.SurfaceMesh` :`TypeDefHandle` "/Script/Engine.StaticMesh")
+          :`AliasedParameter` (struct :`Name` `User.SurfaceMesh` :`TypeDefHandle` "/Script/Engine.StaticMesh")))
+    ]
+    :`OverrideMaterials` [
+      (struct
+        :`UserParamBinding` (struct :`Parameter` (struct :`Name` `User.SurfaceMat` :`TypeDefHandle` "/Script/Engine.MaterialInterface")))
+    ]))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> SrcW =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SrcPath, SrcDsl, TEXT(""));
+		if (SrcW.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 TypeHandle Write Src failed:\n%s"), *SrcW.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGraphDslReadResult SrcRead = UNiagaraDslToolset::Read(SrcPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE8 TYPE HANDLE READ:\n%s"), *SrcRead.Dsl);
+
+		TestFalse(TEXT("Canonical DSL must NEVER contain process-local RegisteredTypeIndex"), SrcRead.Dsl.Contains(TEXT("RegisteredTypeIndex")));
+		TestTrue(TEXT("Canonical DSL must contain TextureRenderTarget2D type name"), SrcRead.Dsl.Contains(TEXT("/Script/Engine.TextureRenderTarget2D")));
+		TestTrue(TEXT("Canonical DSL must contain Texture type name"), SrcRead.Dsl.Contains(TEXT("/Script/Engine.Texture")));
+		TestTrue(TEXT("Canonical DSL must contain UObject type name"), SrcRead.Dsl.Contains(TEXT("/Script/CoreUObject.Object")));
+		TestTrue(TEXT("Canonical DSL must contain StaticMesh type name"), SrcRead.Dsl.Contains(TEXT("/Script/Engine.StaticMesh")));
+		TestTrue(TEXT("Canonical DSL must contain MaterialInterface type name"), SrcRead.Dsl.Contains(TEXT("/Script/Engine.MaterialInterface")));
+
+		// Byte-idempotent Write on Src.
+		TValueOrError<FGraphDslResult, FGraphDslError> SrcW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SrcPath, SrcRead.Dsl, TEXT(""));
+		if (SrcW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 TypeHandle Src idempotency Write2 failed:\n%s"), *SrcW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("TypeHandle Read->Write must be byte-idempotent"), SrcW2.GetValue().bDslMatchesInput);
+
+		// Rebuild into a brand-new UNiagaraSystem from the canonical DSL text and inspect live UObject bindings.
+		TValueOrError<FGraphDslResult, FGraphDslError> DstW =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), DstPath, SrcRead.Dsl, TEXT(""));
+		if (DstW.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 TypeHandle rebuild into Dst failed:\n%s"), *DstW.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGraphDslReadResult DstRead = UNiagaraDslToolset::Read(DstPath, TEXT(""));
+		TestEqual(TEXT("Rebuilt Dst system DSL must match Src byte-for-byte"), DstRead.Dsl, SrcRead.Dsl);
+
+		UNiagaraSystem* DstSystem = LoadObject<UNiagaraSystem>(nullptr, *DstPath);
+		if (!TestNotNull(TEXT("DstSystem must load"), DstSystem))
+		{
+			return false;
+		}
+
+		const FNiagaraUserRedirectionParameterStore& Exposed = DstSystem->GetExposedParameters();
+		bool bCheckedRT = false;
+		bool bCheckedTex = false;
+		bool bCheckedExport = false;
+		for (UNiagaraDataInterface* DI : Exposed.GetDataInterfaces())
+		{
+			if (UNiagaraDataInterfaceRenderTarget2D* RTDI = Cast<UNiagaraDataInterfaceRenderTarget2D>(DI))
+			{
+				bCheckedRT = true;
+				TestEqual(TEXT("RT2D binding name"), RTDI->RenderTargetUserParameter.Parameter.GetName(), FName(TEXT("User.TargetRT")));
+				TestTrue(TEXT("RT2D BoundVariable.GetType().IsUObject() must be true"), RTDI->RenderTargetUserParameter.Parameter.GetType().IsUObject());
+				TestEqual(TEXT("RT2D binding class must be UTextureRenderTarget2D"), RTDI->RenderTargetUserParameter.Parameter.GetType().GetClass(), UTextureRenderTarget2D::StaticClass());
+			}
+			else if (UNiagaraDataInterfaceTexture* TexDI = Cast<UNiagaraDataInterfaceTexture>(DI))
+			{
+				bCheckedTex = true;
+				TestEqual(TEXT("Texture DI binding name"), TexDI->TextureUserParameter.Parameter.GetName(), FName(TEXT("User.SourceTex")));
+				TestTrue(TEXT("Texture DI BoundVariable.GetType().IsUObject() must be true"), TexDI->TextureUserParameter.Parameter.GetType().IsUObject());
+				TestEqual(TEXT("Texture DI binding class must be UTexture"), TexDI->TextureUserParameter.Parameter.GetType().GetClass(), UTexture::StaticClass());
+			}
+			else if (UNiagaraDataInterfaceExport* ExpDI = Cast<UNiagaraDataInterfaceExport>(DI))
+			{
+				bCheckedExport = true;
+				TestEqual(TEXT("Export DI binding name"), ExpDI->CallbackHandlerParameter.Parameter.GetName(), FName(TEXT("User.CallbackObj")));
+				TestTrue(TEXT("Export DI BoundVariable.GetType().IsUObject() must be true"), ExpDI->CallbackHandlerParameter.Parameter.GetType().IsUObject());
+				TestEqual(TEXT("Export DI binding class must be UObject"), ExpDI->CallbackHandlerParameter.Parameter.GetType().GetClass(), UObject::StaticClass());
+			}
+		}
+		TestTrue(TEXT("Must have verified RenderTarget2D DI"), bCheckedRT);
+		TestTrue(TEXT("Must have verified Texture DI"), bCheckedTex);
+		TestTrue(TEXT("Must have verified Export DI"), bCheckedExport);
+
+		bool bCheckedMeshRend = false;
+		for (const FNiagaraEmitterHandle& Handle : DstSystem->GetEmitterHandles())
+		{
+			if (const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData())
+			{
+				for (UNiagaraRendererProperties* Rend : Data->GetRenderers())
+				{
+					if (UNiagaraMeshRendererProperties* MeshRend = Cast<UNiagaraMeshRendererProperties>(Rend))
+					{
+						bCheckedMeshRend = true;
+						if (TestTrue(TEXT("MeshRenderer must have at least 1 mesh entry"), MeshRend->Meshes.Num() >= 1))
+						{
+							const FNiagaraTypeDefinition MeshType = MeshRend->Meshes[0].MeshParameterBinding.ResolvedParameter.GetType();
+							TestTrue(TEXT("MeshParameterBinding ResolvedParameter must be UObject"), MeshType.IsUObject());
+							TestEqual(TEXT("MeshParameterBinding class must be UStaticMesh"), MeshType.GetClass(), UStaticMesh::StaticClass());
+						}
+						if (TestTrue(TEXT("MeshRenderer must have at least 1 override material"), MeshRend->OverrideMaterials.Num() >= 1))
+						{
+							const FNiagaraTypeDefinition MatType = MeshRend->OverrideMaterials[0].UserParamBinding.Parameter.GetType();
+							TestTrue(TEXT("OverrideMaterials UserParamBinding must be UObject"), MatType.IsUObject());
+							TestEqual(TEXT("OverrideMaterials binding class must be UMaterialInterface"), MatType.GetClass(), UMaterialInterface::StaticClass());
+						}
+					}
+				}
+			}
+		}
+		TestTrue(TEXT("Must have verified MeshRenderer bindings"), bCheckedMeshRend);
+
+		// Negative test: legacy process-local :RegisteredTypeIndex form must be rejected cleanly.
+		const FString BadTypeIdxDsl = TEXT(R"NDSL(
+(system `$system`
+  (user-vars
+    (var `User.RT` :type "/Script/Niagara.NiagaraDataInterfaceRenderTarget2D"
+      :default (di :`RenderTargetUserParameter` (struct :`Parameter` (struct :`Name` `User.TargetRT` :`TypeDefHandle` (struct :`RegisteredTypeIndex` 148)))))))
+)NDSL");
+		TValueOrError<FGraphDslResult, FGraphDslError> BadW =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), DstPath, BadTypeIdxDsl, TEXT("system"));
+		TestTrue(TEXT("Legacy (struct :RegisteredTypeIndex N) input must be rejected"), BadW.HasError());
+		if (BadW.HasError())
+		{
+			TestTrue(TEXT("Rejection error must mention RegisteredTypeIndex"), BadW.GetError().FormatForModel().Contains(TEXT("RegisteredTypeIndex")));
+		}
+
+		return true;
+	}
+
+	// =========================================================================
+	// Phase 8 Regression 2 (P0_gpu): GPU Compute Shader compile failures MUST
+	// fail Compile(AssetPath, bWaitForGPUShaders=true) with HLSL errors on every call.
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase8GpuShaderCompileTest,
+		"NiagaraDsl.Phase8_GpuComputeShaderCompileVerification",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase8GpuShaderCompileTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Short);
+		const FString SysPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_P8Gpu_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem GPU must succeed"), SysPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString ValidGpuDsl = TEXT(R"NDSL(
+(system `$system`)
+
+(scratch-pad `GpuHlslMod`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1`
+    (pin `Particles.NormalizedAge` :type "Float")))
+  (bind `hlsl_1` (`CustomHlsl` :title "TestGpuKernel"
+    :code "OutScale = max(0.1f, 1.0f - InAge);"
+    (pin `InAge` :dir "in" :type "Float" :value `get_1.Particles.NormalizedAge`)
+    (pin `OutScale` :dir "out" :type "Float")))
+  (bind `set_1` (`MapSet` :in `in_1`
+    (pin `Particles.CustomScale` :type "Float" :value `hlsl_1.OutScale`)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(emitter `GpuParticles`
+  (settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 20.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.5))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `GpuHlslMod` :script "scratch-pad/GpuHlslMod")
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> W1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SysPath, ValidGpuDsl, TEXT(""));
+		if (W1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 GPU valid Write failed:\n%s"), *W1.GetError().FormatForModel()));
+			return false;
+		}
+
+		// 1. Valid GPU compute shader compiles cleanly with bWaitForGPUShaders=true.
+		FNiagaraDslCompileResult GoodCompile = UNiagaraDslToolset::Compile(SysPath, /*bWaitForGPUShaders=*/true, /*bForce=*/true);
+		if (!TestTrue(FString::Printf(TEXT("Valid GPU compile must succeed (Errors: %s)"), *FString::Join(GoodCompile.Errors, TEXT("; "))), GoodCompile.bSuccess))
+		{
+			return false;
+		}
+
+		// 2. Inject broken GPU HLSL referencing an undeclared symbol via Edit.
+		FGraphDslReadResult BeforeBad = UNiagaraDslToolset::Read(SysPath, TEXT(""));
+		TArray<FGraphDslTextReplacement> BreakEdits;
+		FGraphDslTextReplacement BreakRep;
+		BreakRep.OldString = TEXT("OutScale = max(0.1f, 1.0f - InAge);");
+		BreakRep.NewString = TEXT("OutScale = UndeclaredGpuSymbol_Phase8 + InAge;");
+		BreakEdits.Add(BreakRep);
+
+		FGraphDslWriteResult BadEditRes = UNiagaraDslToolset::Edit(SysPath, BreakEdits, BeforeBad.Revision, TEXT(""));
+		TestFalse(TEXT("Broken GPU HLSL Edit should commit (VM translation passes; GPU shader checked on Compile)"), BadEditRes.Revision.IsEmpty());
+
+		// 3. Call Compile(path, bWaitForGPUShaders=true, bForce=true) TWICE — BOTH must fail with the HLSL error!
+		for (int32 Attempt = 1; Attempt <= 2; ++Attempt)
+		{
+			FNiagaraDslCompileResult BadCompile = UNiagaraDslToolset::Compile(SysPath, /*bWaitForGPUShaders=*/true, /*bForce=*/true);
+			UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE8 GPU BAD COMPILE #%d: status=%s success=%d errors=%d [%s]"),
+				Attempt, *BadCompile.Status, BadCompile.bSuccess ? 1 : 0, BadCompile.Errors.Num(), *FString::Join(BadCompile.Errors, TEXT(" | ")));
+			TestFalse(FString::Printf(TEXT("Broken GPU Compile #%d must report bSuccess == false"), Attempt), BadCompile.bSuccess);
+			TestEqual(FString::Printf(TEXT("Broken GPU Compile #%d status must be Error"), Attempt), BadCompile.Status, TEXT("Error"));
+			TestTrue(FString::Printf(TEXT("Broken GPU Compile #%d must return non-empty Errors"), Attempt), BadCompile.Errors.Num() > 0);
+			const FString JoinedErrs = FString::Join(BadCompile.Errors, TEXT("\n"));
+			TestTrue(FString::Printf(TEXT("Broken GPU Compile #%d Errors must mention UndeclaredGpuSymbol_Phase8 (got: %s)"), Attempt, *JoinedErrs),
+				JoinedErrs.Contains(TEXT("UndeclaredGpuSymbol_Phase8")));
+		}
+
+		// 4. Recover back to valid HLSL and verify Compile succeeds again!
+		TArray<FGraphDslTextReplacement> FixEdits;
+		FGraphDslTextReplacement FixRep;
+		FixRep.OldString = TEXT("OutScale = UndeclaredGpuSymbol_Phase8 + InAge;");
+		FixRep.NewString = TEXT("OutScale = max(0.1f, 1.0f - InAge);");
+		FixEdits.Add(FixRep);
+
+		FGraphDslWriteResult FixEditRes = UNiagaraDslToolset::Edit(SysPath, FixEdits, BadEditRes.Revision, TEXT(""));
+		TestFalse(TEXT("Recovery GPU HLSL Edit must succeed"), FixEditRes.Revision.IsEmpty());
+
+		FNiagaraDslCompileResult RecoveredCompile = UNiagaraDslToolset::Compile(SysPath, /*bWaitForGPUShaders=*/true, /*bForce=*/true);
+		TestTrue(FString::Printf(TEXT("Recovered GPU compile must succeed (Errors: %s)"), *FString::Join(RecoveredCompile.Errors, TEXT("; "))), RecoveredCompile.bSuccess);
+		TestTrue(TEXT("Recovered GPU compile must have 0 errors"), RecoveredCompile.Errors.IsEmpty());
+
+		return true;
+	}
+
+	// =========================================================================
+	// Phase 8 Regression 3 (P1_script): Standalone GPU-only UNiagaraScript compile,
+	// CustomHLSL virtual/absolute include paths, and NDC DI FunctionCall :in exec + variadic pins.
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase8StandaloneGpuScriptTest,
+		"NiagaraDsl.Phase8_StandaloneGpuModuleIncludesAndNdcExecPins",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase8StandaloneGpuScriptTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Short);
+
+		// --- 3A: CustomHLSL Virtual & Absolute Include Paths ---
+		const FString IncludeDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("TestPhase8Includes"), Suffix));
+		const FString AbsHeaderPath = FPaths::Combine(IncludeDir, TEXT("Phase8Helper.ush"));
+		IFileManager::Get().MakeDirectory(*IncludeDir, true);
+		TestTrue(TEXT("Must write temporary absolute HLSL include file"),
+			FFileHelper::SaveStringToFile(TEXT("float Phase8HelperAdd(float a, float b) { return a + b; }\n"), *AbsHeaderPath));
+
+		const FString EscapedAbsPath = AbsHeaderPath.Replace(TEXT("\\"), TEXT("/"));
+		const FString IncScriptPath = UNiagaraDslToolset::CreateScript(FString::Printf(TEXT("NM_P8Inc_%s"), *Suffix), TEXT("/Game/Tests"), TEXT("Module"));
+		if (!TestFalse(TEXT("CreateScript Inc must succeed"), IncScriptPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString IncDsl = FString::Printf(TEXT(R"NDSL(
+(script `NM_P8Inc_%s` :usage "Module" :supported-usage 128
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1`
+    (pin `User.Gain` :type "Float" :default 2.0)))
+  (bind `hlsl_1` (`CustomHlsl` :title "IncludeHelperKernel" :script-usage "Module"
+    :virtual-includes ["/Engine/Private/Random.ush"]
+    :absolute-includes ["%s"]
+    :code "OutVal = Phase8HelperAdd(InGain, 1.0f);"
+    (pin `MapIn` :dir "in" :type "ParameterMap" :value `in_1`)
+    (pin `InGain` :dir "in" :type "Float" :value `get_1.User.Gain`)
+    (pin `MapOut` :dir "out" :type "ParameterMap")
+    (pin `OutVal` :dir "out" :type "Float")))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `hlsl_1.MapOut`))))
+)NDSL"), *Suffix, *EscapedAbsPath);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> IncW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), IncScriptPath, IncDsl, TEXT(""));
+		if (IncW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 Includes Write1 failed:\n%s"), *IncW1.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGraphDslReadResult IncR1 = UNiagaraDslToolset::Read(IncScriptPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE8 INCLUDES SCRIPT READ:\n%s"), *IncR1.Dsl);
+		TestTrue(TEXT("Read must preserve :virtual-includes"), IncR1.Dsl.Contains(TEXT(":virtual-includes [\"/Engine/Private/Random.ush\"]")));
+		TestTrue(TEXT("Read must preserve :absolute-includes"), IncR1.Dsl.Contains(TEXT(":absolute-includes")) && IncR1.Dsl.Contains(TEXT("Phase8Helper.ush")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> IncW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), IncScriptPath, IncR1.Dsl, TEXT(""));
+		if (IncW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 Includes round-trip Write2 failed:\n%s"), *IncW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Includes Read->Write must be byte-idempotent"), IncW2.GetValue().bDslMatchesInput);
+
+		// Negative test: missing virtual include file must fail validation and roll back.
+		TArray<FGraphDslTextReplacement> BadIncEdits;
+		FGraphDslTextReplacement BadIncRep;
+		BadIncRep.OldString = TEXT("/Engine/Private/Random.ush");
+		BadIncRep.NewString = TEXT("/Engine/Private/NoSuchHeader_Phase8.ush");
+		BadIncEdits.Add(BadIncRep);
+		TValueOrError<FGraphDslResult, FGraphDslError> BadIncRes =
+			FGraphDslService::Get().Edit(FNiagaraDslDomain::Get(), IncScriptPath, { { BadIncRep.OldString, BadIncRep.NewString, false } }, IncR1.Revision, TEXT(""));
+		TestTrue(TEXT("Missing virtual include file must fail verification and roll back"), BadIncRes.HasError());
+
+		// --- 3B + 3C: Standalone GPU-only (:supported-usage 128) module with GPU-only HLSL (GLinearThreadId, %, [branch], Grid2D) + NDC Read/Append ---
+		const FString GpuModName = FString::Printf(TEXT("NM_P8GpuNdc_%s"), *Suffix);
+		const FString GpuModPath = UNiagaraDslToolset::CreateScript(GpuModName, TEXT("/Game/Tests"), TEXT("Module"));
+		if (!TestFalse(TEXT("CreateScript GpuNdc must succeed"), GpuModPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		const FString GpuModDsl = FString::Printf(TEXT(R"NDSL(
+(script `%s` :usage "Module" :supported-usage 128
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1`
+    (pin `Emitter.TestGrid` :type "/Script/Niagara.NiagaraDataInterfaceGrid2DCollection")
+    (pin `Emitter.ReqRead` :type "/Script/Niagara.NiagaraDataInterfaceDataChannelRead")
+    (pin `Emitter.RepWrite` :type "/Script/Niagara.NiagaraDataInterfaceDataChannelWrite")
+    (pin `User.Scale` :type "Float" :default 1.0)))
+  (bind `hlsl_1` (`CustomHlsl` :title "ThreadSlotIndex" :script-usage "Module"
+    :code "SlotIndex = int(GLinearThreadId) %% 64;"
+    (pin `SlotIndex` :dir "out" :type "Int32")))
+  (bind `fn_1` (`FunctionCall` :di-func "Read"
+    (pin `DataChannel interface` :dir "in" :type "/Script/Niagara.NiagaraDataInterfaceDataChannelRead" :value `get_1.Emitter.ReqRead`)
+    (pin `Index` :dir "in" :type "Int32" :value `hlsl_1.SlotIndex`)
+    (pin `Success` :dir "out" :type "Bool")
+    (pin `SampleId` :dir "out" :type "Int32")
+    (pin `SampleValue` :dir "out" :type "Float")))
+  (bind `hlsl_2` (`CustomHlsl` :title "ProcessGpuRequest" :script-usage "Module"
+    :code "Emit = false; OutId = InId; OutValue = 0.0f;
+int W = 0, H = 0;
+TestGrid.GetNumCells(W, H);
+[branch] if (InSuccess && W > 0 && H > 0)
+{
+    Emit = true;
+    OutValue = InValue * Scale + 1.0f;
+}"
+    (pin `MapIn` :dir "in" :type "ParameterMap" :value `in_1`)
+    (pin `TestGrid` :dir "in" :type "/Script/Niagara.NiagaraDataInterfaceGrid2DCollection" :value `get_1.Emitter.TestGrid`)
+    (pin `Scale` :dir "in" :type "Float" :value `get_1.User.Scale`)
+    (pin `InSuccess` :dir "in" :type "Bool" :value `fn_1.Success`)
+    (pin `InId` :dir "in" :type "Int32" :value `fn_1.SampleId`)
+    (pin `InValue` :dir "in" :type "Float" :value `fn_1.SampleValue`)
+    (pin `MapOut` :dir "out" :type "ParameterMap")
+    (pin `Emit` :dir "out" :type "Bool")
+    (pin `OutId` :dir "out" :type "Int32")
+    (pin `OutValue` :dir "out" :type "Float")))
+  (bind `fn_2` (`FunctionCall` :di-func "Append" :in `hlsl_2.MapOut`
+    (pin `DataChannel interface` :dir "in" :type "/Script/Niagara.NiagaraDataInterfaceDataChannelWrite" :value `get_1.Emitter.RepWrite`)
+    (pin `Emit` :dir "in" :type "Bool" :value `hlsl_2.Emit`)
+    (pin `SampleId` :dir "in" :type "Int32" :value `hlsl_2.OutId`)
+    (pin `SampleValue` :dir "in" :type "Float" :value `hlsl_2.OutValue`)
+    (pin `Success` :dir "out" :type "Bool")))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `fn_2.ParameterMap`))))
+)NDSL"), *GpuModName);
+
+		TValueOrError<FGraphDslResult, FGraphDslError> GpuModW1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), GpuModPath, GpuModDsl, TEXT(""));
+		if (GpuModW1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 Standalone GPU+NDC Write1 failed:\n%s"), *GpuModW1.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGraphDslReadResult GpuModR1 = UNiagaraDslToolset::Read(GpuModPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE8 GPU NDC MODULE READ:\n%s"), *GpuModR1.Dsl);
+		TestTrue(TEXT("Read must preserve :supported-usage 128"), GpuModR1.Dsl.Contains(TEXT(":supported-usage 128")));
+		TestTrue(TEXT("Read must preserve Append :in exec wire"), GpuModR1.Dsl.Contains(TEXT(":di-func \"Append\" :in `hlsl_2.MapOut`")));
+		TestTrue(TEXT("Read must emit clean fn_2.ParameterMap exec output"), GpuModR1.Dsl.Contains(TEXT("`fn_2.ParameterMap`")));
+		TestTrue(TEXT("Read must preserve variadic Read output SampleValue"), GpuModR1.Dsl.Contains(TEXT("(pin `SampleValue` :dir \"out\" :type \"Float\")")));
+		TestTrue(TEXT("Read must preserve variadic Append input SampleValue"), GpuModR1.Dsl.Contains(TEXT("(pin `SampleValue` :dir \"in\" :type \"Float\" :value `hlsl_2.OutValue`)")));
+
+		// Byte-idempotent round-trip.
+		TValueOrError<FGraphDslResult, FGraphDslError> GpuModW2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), GpuModPath, GpuModR1.Dsl, TEXT(""));
+		if (GpuModW2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 Standalone GPU+NDC Write2 failed:\n%s"), *GpuModW2.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Standalone GPU+NDC Read->Write must be byte-idempotent"), GpuModW2.GetValue().bDslMatchesInput);
+
+		// Targeted Edit on the GPU-only standalone module must commit cleanly without false Vector VM rollback.
+		TValueOrError<FGraphDslResult, FGraphDslError> GpuModEdit =
+			FGraphDslService::Get().Edit(FNiagaraDslDomain::Get(), GpuModPath,
+				{ { TEXT("OutValue = InValue * Scale + 1.0f;"), TEXT("OutValue = InValue * Scale + 2.0f;"), false } },
+				GpuModR1.Revision, TEXT(""));
+		if (GpuModEdit.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 Standalone GPU+NDC Edit failed:\n%s"), *GpuModEdit.GetError().FormatForModel()));
+			return false;
+		}
+		TestTrue(TEXT("Edited GPU+NDC module must contain updated constant 2.0f"),
+			UNiagaraDslToolset::Read(GpuModPath, TEXT("")).Dsl.Contains(TEXT("2.0f")));
+
+		// Standalone Compile must succeed with advisory GPU-only warning (no false Vector VM error).
+		FNiagaraDslCompileResult StandaloneComp = UNiagaraDslToolset::Compile(GpuModPath, /*bWaitForGPUShaders=*/false, /*bForce=*/true);
+		TestTrue(FString::Printf(TEXT("Standalone GPU-only Compile must succeed (Errors: %s)"), *FString::Join(StandaloneComp.Errors, TEXT("; "))), StandaloneComp.bSuccess);
+
+		// Negative test: disconnecting Append's :in exec pin MUST fail Niagara translator verification and roll back!
+		FGraphDslReadResult BeforeBrokenExec = UNiagaraDslToolset::Read(GpuModPath, TEXT(""));
+		TValueOrError<FGraphDslResult, FGraphDslError> BrokenExecEdit =
+			FGraphDslService::Get().Edit(FNiagaraDslDomain::Get(), GpuModPath,
+				{ { TEXT(":di-func \"Append\" :in `hlsl_2.MapOut`"), TEXT(":di-func \"Append\""), false } },
+				BeforeBrokenExec.Revision, TEXT(""));
+		TestTrue(TEXT("Disconnecting Append :in exec wire must fail translator verification and roll back"), BrokenExecEdit.HasError());
+		TestEqual(TEXT("After rollback, standalone GPU+NDC module must be unchanged"),
+			UNiagaraDslToolset::Read(GpuModPath, TEXT("")).Dsl, BeforeBrokenExec.Dsl);
+
+		// End-to-end verification: mount the standalone GPU-only module into a real GPU system's sim-stage and compile GPU shaders!
+		// (UE 5.3 did not yet implement GPU shader codegen for NiagaraDataInterfaceDataChannelWrite::Append; on UE 5.3,
+		// mount the standalone GPU include module NM_P8Inc instead so GPU sim-stage + external HLSL includes are verified on all versions.)
+		const FString HostSysPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_P8GpuHost_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!HostSysPath.IsEmpty())
+		{
+#if NIAGARA_DSL_UE_VERSION_AT_LEAST(5, 4)
+			const FString MountedModName = GpuModName;
+			const FString MountedModPath = GpuModPath;
+#else
+			const FString MountedModName = FString::Printf(TEXT("NM_P8Inc_%s"), *Suffix);
+			const FString MountedModPath = IncScriptPath;
+#endif
+			const FString HostSysDsl = FString::Printf(TEXT(R"NDSL(
+(system `$system`
+  (user-vars
+    (var `User.Scale` :type "Float" :default 1.5)
+    (var `User.Gain` :type "Float" :default 2.0)))
+
+(emitter `GpuRunner`
+  (settings :`SimTarget` "GPUComputeSim" :`CalculateBoundsMode` "Fixed")
+  (stage `EmitterSpawn`
+    (set-params
+      (set `Emitter.TestGrid` :type "/Script/Niagara.NiagaraDataInterfaceGrid2DCollection")
+      (set `Emitter.ReqRead` :type "/Script/Niagara.NiagaraDataInterfaceDataChannelRead")
+      (set `Emitter.RepWrite` :type "/Script/Niagara.NiagaraDataInterfaceDataChannelWrite")))
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 1.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SolveForcesAndVelocity`))
+  (sim-stage `RunQuery`
+    :`IterationSource` "DirectSet"
+    :`ElementCountX` 64
+    (module `%s` :script "%s"))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL"), *MountedModName, *MountedModPath);
+
+			TValueOrError<FGraphDslResult, FGraphDslError> HostW =
+				FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), HostSysPath, HostSysDsl, TEXT(""));
+			if (HostW.HasError())
+			{
+				AddError(FString::Printf(TEXT("Phase8 Host GPU System Write failed:\n%s"), *HostW.GetError().FormatForModel()));
+				return false;
+			}
+			FNiagaraDslCompileResult HostComp = UNiagaraDslToolset::Compile(HostSysPath, /*bWaitForGPUShaders=*/true, /*bForce=*/true);
+			TestTrue(FString::Printf(TEXT("Host GPU system mounting standalone GPU module must compile GPU shaders (Errors: %s)"),
+				*FString::Join(HostComp.Errors, TEXT("; "))), HostComp.bSuccess);
+		}
+
+		// Clean up temporary include directory.
+		IFileManager::Get().DeleteDirectory(*IncludeDir, false, true);
+		return true;
+	}
+
+	// =========================================================================
+	// Phase 8 Regression 4 (P1_private): Emitter-private ScratchPads & ParentScratchPads
+	// must be collected, collision-freely remapped to scratch-pad/<Name>, rebuilt into a
+	// new package, and saved cleanly without "Illegal reference to private object".
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase8EmitterPrivateScratchPadTest,
+		"NiagaraDsl.Phase8_EmitterPrivateScratchPadRemapAndSave",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase8EmitterPrivateScratchPadTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Short);
+		const FString SrcName = FString::Printf(TEXT("NS_P8PrivSrc_%s"), *Suffix);
+		const FString DstName = FString::Printf(TEXT("NS_P8PrivDst_%s"), *Suffix);
+		const FString RejName = FString::Printf(TEXT("NS_P8PrivRej_%s"), *Suffix);
+		const FString SrcPath = UNiagaraDslToolset::CreateSystem(SrcName, TEXT("/Game/Tests"));
+		const FString DstPath = UNiagaraDslToolset::CreateSystem(DstName, TEXT("/Game/Tests"));
+		const FString RejPath = UNiagaraDslToolset::CreateSystem(RejName, TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem Src must succeed"), SrcPath.IsEmpty())
+			|| !TestFalse(TEXT("CreateSystem Dst must succeed"), DstPath.IsEmpty())
+			|| !TestFalse(TEXT("CreateSystem Rej must succeed"), RejPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		// 1. Seed Src with two emitters and two distinct scratch pads (we will move them into EmitterA->ScratchPads
+		//    and EmitterB->ParentScratchPads with the SAME script name to test both ParentScratchPads & collision remapping!).
+		const FString SeedDsl = TEXT(R"NDSL(
+(system `$system`)
+
+(scratch-pad `TempRuleA`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `set_1` (`MapSet` :in `in_1` (pin `Particles.CustomTag` :type "Float" :value 1.0)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(scratch-pad `TempRuleB`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `set_1` (`MapSet` :in `in_1` (pin `Particles.CustomTag` :type "Float" :value 2.0)))
+  (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(emitter `EmitterA`
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 10.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `TempRuleA` :script "scratch-pad/TempRuleA")
+    (module `SolveForcesAndVelocity`)))
+
+(emitter `EmitterB`
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 10.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `TempRuleB` :script "scratch-pad/TempRuleB")
+    (module `SolveForcesAndVelocity`)))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> SeedW =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), SrcPath, SeedDsl, TEXT(""));
+		if (SeedW.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 PrivateSrc seed Write failed:\n%s"), *SeedW.GetError().FormatForModel()));
+			return false;
+		}
+
+		// 2. Relocate TempRuleA into EmitterA->ScratchPads (renamed "KillBelowPlane") and TempRuleB into
+		//    EmitterB->ParentScratchPads (ALSO named "KillBelowPlane"!), removing both from System.ScratchPadScripts.
+		UNiagaraSystem* SrcSystem = LoadObject<UNiagaraSystem>(nullptr, *SrcPath);
+		if (!TestNotNull(TEXT("SrcSystem must load"), SrcSystem))
+		{
+			return false;
+		}
+
+		FString PrivateParentScriptPath;
+#if WITH_EDITORONLY_DATA
+		UNiagaraScript* SrcRuleA = nullptr;
+		UNiagaraScript* SrcRuleB = nullptr;
+		for (UNiagaraScript* SP : SrcSystem->ScratchPadScripts)
+		{
+			if (SP && SP->GetName() == TEXT("TempRuleA")) SrcRuleA = SP;
+			if (SP && SP->GetName() == TEXT("TempRuleB")) SrcRuleB = SP;
+		}
+		if (!TestNotNull(TEXT("SrcRuleA must exist"), SrcRuleA) || !TestNotNull(TEXT("SrcRuleB must exist"), SrcRuleB))
+		{
+			return false;
+		}
+
+		UNiagaraScript* PrivA = nullptr;
+		UNiagaraScript* PrivB = nullptr;
+		for (FNiagaraEmitterHandle& Handle : SrcSystem->GetEmitterHandles())
+		{
+			FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData();
+			UNiagaraEmitter* EmitterObj = Handle.GetInstance().Emitter;
+			if (!Data || !EmitterObj) continue;
+
+			if (Handle.GetName() == FName(TEXT("EmitterA")))
+			{
+				if (!Data->ScratchPads) Data->ScratchPads = NewObject<UNiagaraScratchPadContainer>(EmitterObj);
+				PrivA = Cast<UNiagaraScript>(StaticDuplicateObject(SrcRuleA, Data->ScratchPads, FName(TEXT("KillBelowPlane"))));
+				PrivA->ClearFlags(RF_Public);
+				Data->ScratchPads->Scripts.Add(PrivA);
+				if (UNiagaraScriptSource* GraphSrc = Cast<UNiagaraScriptSource>(Data->GraphSource))
+				{
+					for (UEdGraphNode* Node : GraphSrc->NodeGraph->Nodes)
+					{
+						if (UNiagaraNodeFunctionCall* Call = Cast<UNiagaraNodeFunctionCall>(Node); Call && Call->FunctionScript == SrcRuleA)
+						{
+							Call->FunctionScript = PrivA;
+						}
+					}
+				}
+			}
+			else if (Handle.GetName() == FName(TEXT("EmitterB")))
+			{
+				if (!Data->ParentScratchPads) Data->ParentScratchPads = NewObject<UNiagaraScratchPadContainer>(EmitterObj);
+				PrivB = Cast<UNiagaraScript>(StaticDuplicateObject(SrcRuleB, Data->ParentScratchPads, FName(TEXT("KillBelowPlane"))));
+				PrivB->ClearFlags(RF_Public);
+				Data->ParentScratchPads->Scripts.Add(PrivB);
+				PrivateParentScriptPath = PrivB->GetPathName();
+				if (UNiagaraScriptSource* GraphSrc = Cast<UNiagaraScriptSource>(Data->GraphSource))
+				{
+					for (UEdGraphNode* Node : GraphSrc->NodeGraph->Nodes)
+					{
+						if (UNiagaraNodeFunctionCall* Call = Cast<UNiagaraNodeFunctionCall>(Node); Call && Call->FunctionScript == SrcRuleB)
+						{
+							Call->FunctionScript = PrivB;
+						}
+					}
+				}
+			}
+		}
+		SrcSystem->ScratchPadScripts.Reset();
+		if (!TestNotNull(TEXT("PrivA must be created"), PrivA) || !TestNotNull(TEXT("PrivB must be created"), PrivB))
+		{
+			return false;
+		}
+#endif
+
+		// 3. Read SrcSystem — MUST emit both private scratch pads and ZERO external paths to NS_P8PrivSrc!
+		FGraphDslReadResult SrcRead = UNiagaraDslToolset::Read(SrcPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE8 PRIVATE SCRATCHPAD READ:\n%s"), *SrcRead.Dsl);
+		TestFalse(TEXT("Exported DSL must NEVER leak source system private object path"), SrcRead.Dsl.Contains(SrcName));
+		TestTrue(TEXT("Exported DSL must define first KillBelowPlane scratch-pad"), SrcRead.Dsl.Contains(TEXT("(scratch-pad `KillBelowPlane`")));
+		TestTrue(TEXT("Exported DSL must define collision-remapped EmitterB_KillBelowPlane scratch-pad"), SrcRead.Dsl.Contains(TEXT("(scratch-pad `EmitterB_KillBelowPlane`")));
+		TestTrue(TEXT("Exported DSL must mount scratch-pad/KillBelowPlane"), SrcRead.Dsl.Contains(TEXT(":script \"scratch-pad/KillBelowPlane\"")));
+		TestTrue(TEXT("Exported DSL must mount scratch-pad/EmitterB_KillBelowPlane"), SrcRead.Dsl.Contains(TEXT(":script \"scratch-pad/EmitterB_KillBelowPlane\"")));
+
+		// 4. Rebuild into brand-new DstSystem in a separate package, verify byte-identical Read, compile, AND SavePackage!
+		TValueOrError<FGraphDslResult, FGraphDslError> DstW =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), DstPath, SrcRead.Dsl, TEXT(""));
+		if (DstW.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase8 Rebuild into DstSystem failed:\n%s"), *DstW.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGraphDslReadResult DstRead = UNiagaraDslToolset::Read(DstPath, TEXT(""));
+		TestEqual(TEXT("Rebuilt DstSystem DSL must match SrcSystem byte-for-byte"), DstRead.Dsl, SrcRead.Dsl);
+
+		FNiagaraDslCompileResult DstComp = UNiagaraDslToolset::Compile(DstPath, /*bWaitForGPUShaders=*/false, /*bForce=*/true);
+		TestTrue(FString::Printf(TEXT("Rebuilt DstSystem must compile cleanly (Errors: %s)"), *FString::Join(DstComp.Errors, TEXT("; "))), DstComp.bSuccess);
+
+		UNiagaraSystem* DstSystem = LoadObject<UNiagaraSystem>(nullptr, *DstPath);
+		if (!TestNotNull(TEXT("DstSystem must load for SavePackage test"), DstSystem))
+		{
+			return false;
+		}
+		UPackage* DstPkg = DstSystem->GetOutermost();
+		const FString SaveDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("TestPhase8Save"), Suffix));
+		IFileManager::Get().MakeDirectory(*SaveDir, true);
+		const FString SaveFilePath = FPaths::Combine(SaveDir, DstName + TEXT(".uasset"));
+		FSavePackageArgs SaveArgs;
+		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		SaveArgs.SaveFlags = SAVE_NoError;
+		const FSavePackageResultStruct SaveRes = UPackage::Save(DstPkg, DstSystem, *SaveFilePath, SaveArgs);
+		TestTrue(FString::Printf(TEXT("SavePackage on rebuilt DstSystem MUST succeed without Illegal reference to private object (Result=%d)"),
+			static_cast<int32>(SaveRes.Result)), SaveRes.Result == ESavePackageResult::Success);
+		IFileManager::Get().DeleteDirectory(*SaveDir, false, true);
+
+		// 5. Negative test: attempting to Write a raw cross-package private subobject :script path MUST be rejected cleanly!
+		if (!PrivateParentScriptPath.IsEmpty())
+		{
+			const FString IllegalRefDsl = FString::Printf(TEXT(R"NDSL(
+(system `$system`)
+(emitter `BadRefEmitter`
+  (stage `ParticleUpdate`
+    (module `BadRefMod` :script "%s")))
+)NDSL"), *PrivateParentScriptPath);
+			TValueOrError<FGraphDslResult, FGraphDslError> RejW =
+				FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), RejPath, IllegalRefDsl, TEXT(""));
+			TestTrue(TEXT("Writing a cross-package private subobject :script path must be rejected"), RejW.HasError());
+			if (RejW.HasError())
+			{
+				TestTrue(TEXT("Rejection error must explain private script restriction"),
+					RejW.GetError().FormatForModel().Contains(TEXT("private")));
+			}
+		}
 
 		return true;
 	}

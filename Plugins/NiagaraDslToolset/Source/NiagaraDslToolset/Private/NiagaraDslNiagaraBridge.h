@@ -224,6 +224,9 @@ namespace UE::GraphDsl::NiagaraDsl::Bridge
 	bool HasAnyGpuEmitter(const UNiagaraSystem& System);
 	bool IsGpuEmitter(const UNiagaraEmitter& Emitter);
 
+	/** Returns true if a standalone UNiagaraScript targets GPU-only execution (e.g. SimulationStage-only bitmask or GPU-only DI). */
+	bool IsGpuOnlyStandaloneScript(const UNiagaraScript& Script);
+
 	/**
 	 * Synchronously compiles System on GameThread with bShowProgress=false and forced-retry loop guard.
 	 * Populates OutResult with aggregate status, script count, errors, and warnings.

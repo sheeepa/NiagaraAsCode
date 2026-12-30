@@ -251,6 +251,93 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			return false;
 		}
 
+		// Reads private VirtualIncludeFilePaths & AbsoluteIncludeFilePaths on UNiagaraNodeCustomHlsl via UPROPERTY reflection.
+		void ReadCustomHlslIncludes(
+			const UNiagaraNodeCustomHlsl& Node,
+			TArray<FString>& OutVirtualIncludes,
+			TArray<FString>& OutAbsoluteIncludes)
+		{
+			OutVirtualIncludes.Reset();
+			OutAbsoluteIncludes.Reset();
+			if (const FArrayProperty* VirtProp = FindFProperty<FArrayProperty>(UNiagaraNodeCustomHlsl::StaticClass(), TEXT("VirtualIncludeFilePaths")))
+			{
+				if (const FStrProperty* StrInner = CastField<FStrProperty>(VirtProp->Inner))
+				{
+					FScriptArrayHelper_InContainer Helper(VirtProp, &Node);
+					for (int32 i = 0; i < Helper.Num(); ++i)
+					{
+						const FString Path = StrInner->GetPropertyValue(Helper.GetRawPtr(i));
+						if (!Path.IsEmpty())
+						{
+							OutVirtualIncludes.Add(Path);
+						}
+					}
+				}
+			}
+			if (const FArrayProperty* AbsProp = FindFProperty<FArrayProperty>(UNiagaraNodeCustomHlsl::StaticClass(), TEXT("AbsoluteIncludeFilePaths")))
+			{
+				if (const FStructProperty* StructInner = CastField<FStructProperty>(AbsProp->Inner))
+				{
+					if (const FStrProperty* FilePathProp = FindFProperty<FStrProperty>(StructInner->Struct, TEXT("FilePath")))
+					{
+						FScriptArrayHelper_InContainer Helper(AbsProp, &Node);
+						for (int32 i = 0; i < Helper.Num(); ++i)
+						{
+							const FString Path = FilePathProp->GetPropertyValue_InContainer(Helper.GetRawPtr(i));
+							if (!Path.IsEmpty())
+							{
+								OutAbsoluteIncludes.Add(Path);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		void WriteCustomHlslIncludes(
+			UNiagaraNodeCustomHlsl& Node,
+			const TArray<FString>& VirtualIncludes,
+			const TArray<FString>& AbsoluteIncludes)
+		{
+			if (FArrayProperty* VirtProp = FindFProperty<FArrayProperty>(UNiagaraNodeCustomHlsl::StaticClass(), TEXT("VirtualIncludeFilePaths")))
+			{
+				if (FStrProperty* StrInner = CastField<FStrProperty>(VirtProp->Inner))
+				{
+					FScriptArrayHelper_InContainer Helper(VirtProp, &Node);
+					Helper.Resize(VirtualIncludes.Num());
+					for (int32 i = 0; i < VirtualIncludes.Num(); ++i)
+					{
+						StrInner->SetPropertyValue(Helper.GetRawPtr(i), VirtualIncludes[i]);
+					}
+					if (!VirtualIncludes.IsEmpty())
+					{
+						FPropertyChangedEvent Evt(VirtProp, EPropertyChangeType::ValueSet);
+						Node.PostEditChangeProperty(Evt);
+					}
+				}
+			}
+			if (FArrayProperty* AbsProp = FindFProperty<FArrayProperty>(UNiagaraNodeCustomHlsl::StaticClass(), TEXT("AbsoluteIncludeFilePaths")))
+			{
+				if (FStructProperty* StructInner = CastField<FStructProperty>(AbsProp->Inner))
+				{
+					if (FStrProperty* FilePathProp = FindFProperty<FStrProperty>(StructInner->Struct, TEXT("FilePath")))
+					{
+						FScriptArrayHelper_InContainer Helper(AbsProp, &Node);
+						Helper.Resize(AbsoluteIncludes.Num());
+						for (int32 i = 0; i < AbsoluteIncludes.Num(); ++i)
+						{
+							FilePathProp->SetPropertyValue_InContainer(Helper.GetRawPtr(i), AbsoluteIncludes[i]);
+						}
+						if (!AbsoluteIncludes.IsEmpty())
+						{
+							FPropertyChangedEvent Evt(AbsProp, EPropertyChangeType::ValueSet);
+							Node.PostEditChangeProperty(Evt);
+						}
+					}
+				}
+			}
+		}
+
 		// Reflects PinOutputToPinDefaultPersistentId on private UNiagaraNodeParameterMapGet.
 		UEdGraphPin* FindMapGetDefaultPin(UNiagaraNode& MapGetNode, const UEdGraphPin& OutputPin)
 		{
@@ -323,6 +410,13 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				|| IsNodeClassNamed(Owner, TEXT("NiagaraNodeWriteDataSet"))))
 			{
 				return Values::GraphName(NodeId);
+			}
+			if (SourcePin.PinName.IsNone())
+			{
+				if (const UNiagaraNode* NiagaraOwner = Cast<UNiagaraNode>(Owner); NiagaraOwner && NiagaraOwner->IsParameterMapPin(&SourcePin))
+				{
+					return Values::GraphName(FString::Printf(TEXT("%s.ParameterMap"), *NodeId));
+				}
 			}
 			return Values::GraphName(FString::Printf(TEXT("%s.%s"), *NodeId, *SourcePin.PinName.ToString()));
 		}
@@ -883,6 +977,197 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				Node->NodePosY = Row * 220;
 			}
 		}
+		bool IsPrivateEmbeddedScript(const UNiagaraSystem& ContextSystem, const UNiagaraScript* Script)
+		{
+			if (!Script)
+			{
+				return false;
+			}
+			// Standalone script assets in UE are always RF_Public and outered directly to their UPackage.
+			// Anything inside a UNiagaraSystem, UNiagaraEmitter, scratch-pad container, or non-public subobject
+			// cannot be referenced across packages without failing SavePackage ("Illegal reference to private object").
+			if (Script->IsIn(&ContextSystem))
+			{
+				return true;
+			}
+			if (Script->GetOutermost() == ContextSystem.GetOutermost() && !Script->HasAnyFlags(RF_Public))
+			{
+				return true;
+			}
+			if (Script->GetTypedOuter<UNiagaraSystem>() != nullptr
+				|| Script->GetTypedOuter<UNiagaraEmitter>() != nullptr)
+			{
+				return true;
+			}
+			if (!Script->HasAnyFlags(RF_Public) && Script->GetOuter() != Script->GetOutermost())
+			{
+				return true;
+			}
+			return false;
+		}
+
+		FString ResolveEmitterOwnerHint(const UNiagaraSystem& System, const UNiagaraScript* Script)
+		{
+			if (!Script)
+			{
+				return FString();
+			}
+			if (const UNiagaraEmitter* OwnerEmitter = Script->GetTypedOuter<UNiagaraEmitter>())
+			{
+				for (const FNiagaraEmitterHandle& Handle : System.GetEmitterHandles())
+				{
+					if (Handle.GetInstance().Emitter == OwnerEmitter)
+					{
+						return Handle.GetName().ToString();
+					}
+				}
+				return OwnerEmitter->GetName();
+			}
+			return FString();
+		}
+	}
+
+	void CollectSystemScratchPads(
+		const UNiagaraSystem& System,
+		TArray<FCollectedScratchPad>& OutScratchPads)
+	{
+		OutScratchPads.Reset();
+#if WITH_EDITORONLY_DATA
+		struct FRawScratchEntry
+		{
+			UNiagaraScript* Script = nullptr;
+			FString OwnerHint;
+		};
+		TArray<FRawScratchEntry> RawEntries;
+		TSet<const UNiagaraScript*> SeenScripts;
+
+		auto AddCandidate = [&](UNiagaraScript* Script, const FString& OwnerHint)
+		{
+			if (!Script || SeenScripts.Contains(Script))
+			{
+				return;
+			}
+			SeenScripts.Add(Script);
+			RawEntries.Add({ Script, OwnerHint });
+		};
+
+		// 1. System-level scratch pad scripts (keep bare names first).
+		for (UNiagaraScript* SP : System.ScratchPadScripts)
+		{
+			AddCandidate(SP, FString());
+		}
+
+		// 2. Emitter-level ScratchPads AND ParentScratchPads (covers copied/inherited/merged emitters).
+		for (const FNiagaraEmitterHandle& Handle : System.GetEmitterHandles())
+		{
+			if (const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData())
+			{
+				const FString EmitterHint = Handle.GetName().ToString();
+				if (Data->ScratchPads)
+				{
+					for (UNiagaraScript* SP : Data->ScratchPads->Scripts)
+					{
+						AddCandidate(SP, EmitterHint);
+					}
+				}
+				if (Data->ParentScratchPads)
+				{
+					for (UNiagaraScript* SP : Data->ParentScratchPads->Scripts)
+					{
+						AddCandidate(SP, EmitterHint);
+					}
+				}
+			}
+		}
+
+		// 3. Graph sweep across System scripts, Emitter graphs, and discovered Scratch Pad graphs so no
+		// private embedded FunctionScript (e.g. legacy emitter subobject or nested scratch pad call) can leak.
+		TArray<const UNiagaraGraph*> GraphQueue;
+		TSet<const UNiagaraGraph*> VisitedGraphs;
+		auto EnqueueScriptGraph = [&](const UNiagaraScript* Script)
+		{
+			if (!Script) return;
+			if (const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script->GetLatestSource()))
+			{
+				if (Source->NodeGraph && !VisitedGraphs.Contains(Source->NodeGraph))
+				{
+					VisitedGraphs.Add(Source->NodeGraph);
+					GraphQueue.Add(Source->NodeGraph);
+				}
+			}
+		};
+
+		EnqueueScriptGraph(System.GetSystemSpawnScript());
+		EnqueueScriptGraph(System.GetSystemUpdateScript());
+		for (const FNiagaraEmitterHandle& Handle : System.GetEmitterHandles())
+		{
+			if (const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData())
+			{
+				if (const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Data->GraphSource))
+				{
+					if (Source->NodeGraph && !VisitedGraphs.Contains(Source->NodeGraph))
+					{
+						VisitedGraphs.Add(Source->NodeGraph);
+						GraphQueue.Add(Source->NodeGraph);
+					}
+				}
+			}
+		}
+		for (const FRawScratchEntry& Entry : RawEntries)
+		{
+			EnqueueScriptGraph(Entry.Script);
+		}
+
+		for (int32 QueueIdx = 0; QueueIdx < GraphQueue.Num(); ++QueueIdx)
+		{
+			const UNiagaraGraph* Graph = GraphQueue[QueueIdx];
+			if (!Graph) continue;
+			for (const UEdGraphNode* Node : Graph->Nodes)
+			{
+				if (const UNiagaraNodeFunctionCall* CallNode = Cast<UNiagaraNodeFunctionCall>(Node))
+				{
+					UNiagaraScript* Called = CallNode->FunctionScript;
+					if (Called && IsPrivateEmbeddedScript(System, Called) && !SeenScripts.Contains(Called))
+					{
+						AddCandidate(Called, ResolveEmitterOwnerHint(System, Called));
+						EnqueueScriptGraph(Called);
+					}
+				}
+			}
+		}
+
+		// 4. Assign deterministic, collision-free DSL names (preserving exact GetName() whenever unique).
+		TSet<FString> UsedNamesLower;
+		OutScratchPads.Reserve(RawEntries.Num());
+		for (const FRawScratchEntry& Entry : RawEntries)
+		{
+			const FString BaseName = Entry.Script->GetName();
+			FString FinalName = BaseName;
+			if (UsedNamesLower.Contains(FinalName.ToLower()))
+			{
+				if (!Entry.OwnerHint.IsEmpty())
+				{
+					FinalName = FString::Printf(TEXT("%s_%s"), *Entry.OwnerHint, *BaseName);
+				}
+				if (UsedNamesLower.Contains(FinalName.ToLower()))
+				{
+					const FString Stem = FinalName;
+					int32 Suffix = 2;
+					do
+					{
+						FinalName = FString::Printf(TEXT("%s_%d"), *Stem, Suffix++);
+					} while (UsedNamesLower.Contains(FinalName.ToLower()));
+				}
+			}
+			UsedNamesLower.Add(FinalName.ToLower());
+			OutScratchPads.Add({ Entry.Script, MoveTemp(FinalName) });
+		}
+
+		OutScratchPads.Sort([](const FCollectedScratchPad& A, const FCollectedScratchPad& B)
+		{
+			return A.DslName < B.DslName;
+		});
+#endif
 	}
 
 	UNiagaraScript* FindScratchPadScript(UNiagaraSystem& System, const FString& NameOrRef)
@@ -893,27 +1178,20 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			return nullptr;
 		}
 #if WITH_EDITORONLY_DATA
-		for (UNiagaraScript* Script : System.ScratchPadScripts)
+		TArray<FCollectedScratchPad> Collected;
+		CollectSystemScratchPads(System, Collected);
+		for (const FCollectedScratchPad& Entry : Collected)
 		{
-			if (Script && Script->GetName().Equals(TargetName, ESearchCase::IgnoreCase))
+			if (Entry.Script && Entry.DslName.Equals(TargetName, ESearchCase::IgnoreCase))
 			{
-				return Script;
+				return Entry.Script;
 			}
 		}
-		for (const FNiagaraEmitterHandle& Handle : System.GetEmitterHandles())
+		for (const FCollectedScratchPad& Entry : Collected)
 		{
-			if (FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData())
+			if (Entry.Script && Entry.Script->GetName().Equals(TargetName, ESearchCase::IgnoreCase))
 			{
-				if (Data->ScratchPads)
-				{
-					for (UNiagaraScript* Script : Data->ScratchPads->Scripts)
-					{
-						if (Script && Script->GetName().Equals(TargetName, ESearchCase::IgnoreCase))
-						{
-							return Script;
-						}
-					}
-				}
+				return Entry.Script;
 			}
 		}
 #endif
@@ -929,28 +1207,18 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 #if WITH_EDITORONLY_DATA
 		if (ContextSystem)
 		{
-			for (const UNiagaraScript* SP : ContextSystem->ScratchPadScripts)
+			TArray<FCollectedScratchPad> Collected;
+			CollectSystemScratchPads(*ContextSystem, Collected);
+			for (const FCollectedScratchPad& Entry : Collected)
 			{
-				if (SP == Script)
+				if (Entry.Script == Script)
 				{
-					return FString::Printf(TEXT("scratch-pad/%s"), *Script->GetName());
+					return FString::Printf(TEXT("scratch-pad/%s"), *Entry.DslName);
 				}
 			}
-			for (const FNiagaraEmitterHandle& Handle : ContextSystem->GetEmitterHandles())
+			if (IsPrivateEmbeddedScript(*ContextSystem, Script))
 			{
-				if (const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData())
-				{
-					if (Data->ScratchPads)
-					{
-						for (const UNiagaraScript* SP : Data->ScratchPads->Scripts)
-						{
-							if (SP == Script)
-							{
-								return FString::Printf(TEXT("scratch-pad/%s"), *Script->GetName());
-							}
-						}
-					}
-				}
+				return FString::Printf(TEXT("scratch-pad/%s"), *Script->GetName());
 			}
 		}
 #endif
@@ -964,7 +1232,8 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			const UNiagaraScript& Script,
 			bool bStandalone,
 			FDslForm& OutForm,
-			FGraphDslError& OutError)
+			FGraphDslError& OutError,
+			const FString& OverrideName = FString())
 		{
 			const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script.GetLatestSource());
 			UNiagaraGraph* Graph = Source ? Source->NodeGraph : nullptr;
@@ -977,7 +1246,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 
 			TArray<FDslForm> TopItems;
 			TopItems.Add(FDslForm::MakeSymbol(bStandalone ? TEXT("script") : TEXT("scratch-pad")));
-			TopItems.Add(Values::GraphName(Script.GetName()));
+			TopItems.Add(Values::GraphName(!OverrideName.IsEmpty() ? OverrideName : Script.GetName()));
 
 			const ENiagaraScriptUsage Usage = Script.GetUsage();
 			if (bStandalone || Usage != ENiagaraScriptUsage::Module)
@@ -1280,6 +1549,31 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					BodyItems.Add(FDslForm::MakeSymbol(TEXT(":script-usage")));
 					BodyItems.Add(FDslForm::MakeString(UsageToScratchPadString(HlslNode->ScriptUsage)));
 				}
+				TArray<FString> VirtualIncludes;
+				TArray<FString> AbsoluteIncludes;
+				ReadCustomHlslIncludes(*HlslNode, VirtualIncludes, AbsoluteIncludes);
+				if (!VirtualIncludes.IsEmpty())
+				{
+					TArray<FDslForm> IncItems;
+					IncItems.Reserve(VirtualIncludes.Num());
+					for (const FString& Path : VirtualIncludes)
+					{
+						IncItems.Add(FDslForm::MakeString(Path));
+					}
+					BodyItems.Add(FDslForm::MakeSymbol(TEXT(":virtual-includes")));
+					BodyItems.Add(FDslForm::MakeArray(MoveTemp(IncItems)));
+				}
+				if (!AbsoluteIncludes.IsEmpty())
+				{
+					TArray<FDslForm> IncItems;
+					IncItems.Reserve(AbsoluteIncludes.Num());
+					for (const FString& Path : AbsoluteIncludes)
+					{
+						IncItems.Add(FDslForm::MakeString(Path));
+					}
+					BodyItems.Add(FDslForm::MakeSymbol(TEXT(":absolute-includes")));
+					BodyItems.Add(FDslForm::MakeArray(MoveTemp(IncItems)));
+				}
 				BodyItems.Add(FDslForm::MakeSymbol(TEXT(":code")));
 				BodyItems.Add(FDslForm::MakeString(ReadCustomHlslCode(*HlslNode)));
 
@@ -1382,23 +1676,48 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				}
 				else if (!CallNode->Signature.Name.IsNone())
 				{
-					// Data Interface member/signature FunctionCall node (e.g. DataChannelRead::Read, Grid2D::Sample).
+					// Data Interface member/signature FunctionCall node (e.g. DataChannelRead::Read, DataChannelWrite::Append, Grid2D::Sample).
 					BodyItems.Add(FDslForm::MakeSymbol(TEXT(":di-func")));
 					BodyItems.Add(FDslForm::MakeString(CallNode->Signature.Name.ToString()));
-					if (!CallNode->FunctionSpecifiers.IsEmpty())
+
+					// Emit wired ParameterMap exec input pin (created when Signature.bRequiresExecPin is true, with PinName == NAME_None).
+					for (UEdGraphPin* Pin : CallNode->Pins)
+					{
+						if (Pin && Pin->Direction == EGPD_Input && !IsDynamicAddPin(Pin)
+							&& CallNode->IsParameterMapPin(Pin) && Pin->PinName.IsNone())
+						{
+							if (UEdGraphPin* Src = TraceThroughReroutes(Pin))
+							{
+								BodyItems.Add(FDslForm::MakeSymbol(TEXT(":in")));
+								BodyItems.Add(FormatPinRef(*Src, NodeIds));
+							}
+							break;
+						}
+					}
+
+					TMap<FName, FName> MergedSpecifiers = CallNode->Signature.FunctionSpecifiers;
+					for (const TPair<FName, FName>& KV : CallNode->FunctionSpecifiers)
+					{
+						MergedSpecifiers.Add(KV.Key, KV.Value);
+					}
+					if (!MergedSpecifiers.IsEmpty())
 					{
 						TArray<FDslForm> SpecItems;
 						SpecItems.Add(FDslForm::MakeSymbol(TEXT("struct")));
 						TArray<FName> SpecKeys;
-						CallNode->FunctionSpecifiers.GetKeys(SpecKeys);
+						MergedSpecifiers.GetKeys(SpecKeys);
 						SpecKeys.Sort([](const FName& A, const FName& B) { return A.LexicalLess(B); });
 						for (const FName K : SpecKeys)
 						{
+							if (K.IsNone()) continue;
 							SpecItems.Add(Values::KeywordName(K.ToString()));
-							SpecItems.Add(FDslForm::MakeString(CallNode->FunctionSpecifiers[K].ToString()));
+							SpecItems.Add(FDslForm::MakeString(MergedSpecifiers[K].ToString()));
 						}
-						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":specifiers")));
-						BodyItems.Add(FDslForm::MakeList(MoveTemp(SpecItems)));
+						if (SpecItems.Num() > 1)
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":specifiers")));
+							BodyItems.Add(FDslForm::MakeList(MoveTemp(SpecItems)));
+						}
 					}
 					for (const FNiagaraVariableBase& InVar : CallNode->Signature.Inputs)
 					{
@@ -2366,6 +2685,32 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				FString Title = NodeId;
 				ENiagaraScriptUsage HlslUsage = ENiagaraScriptUsage::Function;
 				FString Code;
+				TArray<FString> VirtualIncludes;
+				TArray<FString> AbsoluteIncludes;
+
+				auto ParseStringArray = [&](const FDslForm& ArrForm, const TCHAR* KeyName, TArray<FString>& OutStrings) -> bool
+				{
+					if (!IsListLike(ArrForm))
+					{
+						OutError = FGraphDslError::Make(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("CustomHlsl :%s expects an array of path strings."), KeyName), FString(), ArrForm.Line);
+						return false;
+					}
+					for (const FDslForm& Elem : ArrForm.Items)
+					{
+						if (Elem.Kind != EDslFormKind::String && Elem.Kind != EDslFormKind::Symbol)
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("CustomHlsl :%s elements must be path strings."), KeyName), FString(), Elem.Line);
+							return false;
+						}
+						if (!Elem.StringValue.IsEmpty())
+						{
+							OutStrings.Add(Elem.StringValue);
+						}
+					}
+					return true;
+				};
 
 				int32 ItemIdx = 1;
 				while (ItemIdx < Spec.Items.Num() && Spec.Items[ItemIdx].IsKeyword())
@@ -2377,6 +2722,14 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					if (Key == TEXT("title")) Title = Val.StringValue;
 					else if (Key == TEXT("code")) Code = Val.StringValue;
 					else if (Key == TEXT("script-usage")) StringToScratchPadUsage(Val.StringValue, HlslUsage);
+					else if (Key == TEXT("virtual-includes"))
+					{
+						if (!ParseStringArray(Val, TEXT("virtual-includes"), VirtualIncludes)) return false;
+					}
+					else if (Key == TEXT("absolute-includes"))
+					{
+						if (!ParseStringArray(Val, TEXT("absolute-includes"), AbsoluteIncludes)) return false;
+					}
 				}
 
 				UNiagaraNodeCustomHlsl* HlslNode = NewObject<UNiagaraNodeCustomHlsl>(Graph, NAME_None, RF_Transactional);
@@ -2436,6 +2789,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				}
 
 				HlslNode->AllocateDefaultPins();
+				WriteCustomHlslIncludes(*HlslNode, VirtualIncludes, AbsoluteIncludes);
 				WriteCustomHlslCode(*HlslNode, Code);
 				HlslNode->MarkNodeRequiresSynchronization(TEXT("NiagaraDslCustomHlsl"), true);
 
@@ -2490,6 +2844,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				FString ScriptSpec;
 				FString VersionSpec;
 				FString DiFuncName;
+				const FDslForm* ExecInForm = nullptr;
 				TMap<FName, FName> Specifiers;
 				TArray<TPair<FString, const FDslForm*>> PinValues;
 				TArray<const FDslForm*> PinForms;
@@ -2510,6 +2865,7 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 						if (Key == TEXT("script")) ScriptSpec = Val.StringValue;
 						else if (Key == TEXT("version")) VersionSpec = Val.StringValue;
 						else if (Key == TEXT("di-func")) DiFuncName = Val.StringValue;
+						else if (Key == TEXT("in")) ExecInForm = &Val;
 						else if (Key == TEXT("specifiers") && Values::IsStructForm(Val))
 						{
 							TArray<TPair<FString, const FDslForm*>> SPairs;
@@ -2594,7 +2950,9 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					CallNode->Signature.bSupportsCPU = true;
 					CallNode->Signature.bSupportsGPU = true;
 
-					// Hydrate full engine signature metadata (flags, owner class, variadic rules) from DI CDO when available.
+					// Hydrate full engine signature metadata (flags, owner class, exec pin, variadic rules) from DI CDO when available,
+					// picking the best matching overload when a DI exposes multiple signatures with the same name.
+					bool bMatchedCdoSignature = false;
 					if (FirstDIClass)
 					{
 						if (UNiagaraDataInterface* CDO = Cast<UNiagaraDataInterface>(FirstDIClass->GetDefaultObject()))
@@ -2605,19 +2963,91 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 #else
 							CDO->GetFunctions(FuncSigs);
 #endif
+							const FName TargetFuncName(*DiFuncName);
+							int32 BestScore = MIN_int32;
+							const FNiagaraFunctionSignature* BestCand = nullptr;
 							for (const FNiagaraFunctionSignature& Cand : FuncSigs)
 							{
-								if (Cand.Name == FName(*DiFuncName))
+								if (Cand.Name != TargetFuncName)
 								{
-									CallNode->Signature = Cand;
-									break;
+									continue;
 								}
+								int32 Score = 0;
+								if (ExecInForm != nullptr)
+								{
+									Score += Cand.bRequiresExecPin ? 100 : -50;
+								}
+								else if (!Cand.bRequiresExecPin)
+								{
+									Score += 20;
+								}
+								if (Cand.VariadicInput())
+								{
+									Score += (SigInputs.Num() >= Cand.RequiredInputs) ? 30 : -30;
+								}
+								else
+								{
+									Score += (SigInputs.Num() == Cand.Inputs.Num()) ? 50 : -20;
+								}
+								if (Cand.VariadicOutput())
+								{
+									Score += (SigOutputs.Num() >= Cand.RequiredOutputs) ? 30 : -30;
+								}
+								else
+								{
+									Score += (SigOutputs.Num() == Cand.Outputs.Num()) ? 50 : -20;
+								}
+								for (int32 i = 0; i < Cand.Inputs.Num() && i < SigInputs.Num(); ++i)
+								{
+									if (Cand.Inputs[i].GetName() == SigInputs[i].GetName()
+										&& Cand.Inputs[i].GetType() == SigInputs[i].GetType())
+									{
+										Score += 4;
+									}
+								}
+								for (int32 i = 0; i < Cand.Outputs.Num() && i < SigOutputs.Num(); ++i)
+								{
+									if (Cand.Outputs[i].GetName() == SigOutputs[i].GetName()
+										&& Cand.Outputs[i].GetType() == SigOutputs[i].GetType())
+									{
+										Score += 4;
+									}
+								}
+								if (Score > BestScore)
+								{
+									BestScore = Score;
+									BestCand = &Cand;
+								}
+							}
+							if (BestCand)
+							{
+								CallNode->Signature = *BestCand;
+								bMatchedCdoSignature = true;
 							}
 						}
 					}
 
+					if (ExecInForm != nullptr && !CallNode->Signature.bRequiresExecPin)
+					{
+						CallNode->Signature.bRequiresExecPin = true;
+					}
+
 					if (!SigInputs.IsEmpty())
 					{
+						// Preserve default value payloads from the matched CDO signature inputs (e.g. Emit=true, Index=0).
+						if (bMatchedCdoSignature)
+						{
+							const TArray<FNiagaraVariable>& CdoInputs = CallNode->Signature.Inputs;
+							for (int32 i = 0; i < SigInputs.Num() && i < CdoInputs.Num(); ++i)
+							{
+								if (SigInputs[i].GetName() == CdoInputs[i].GetName()
+									&& SigInputs[i].GetType() == CdoInputs[i].GetType()
+									&& CdoInputs[i].IsDataAllocated())
+								{
+									SigInputs[i].SetData(CdoInputs[i].GetData());
+								}
+							}
+						}
 						CallNode->Signature.Inputs = MoveTemp(SigInputs);
 					}
 					if (!SigOutputs.IsEmpty())
@@ -2630,6 +3060,40 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 						CallNode->Signature.FunctionSpecifiers.Add(KV.Key, KV.Value);
 					}
 					Creator.Finalize();
+
+					if (ExecInForm != nullptr)
+					{
+						UEdGraphPin* ExecInPin = nullptr;
+						for (UEdGraphPin* Pin : CallNode->Pins)
+						{
+							if (Pin && Pin->Direction == EGPD_Input && !IsDynamicAddPin(Pin)
+								&& CallNode->IsParameterMapPin(Pin) && Pin->PinName.IsNone())
+							{
+								ExecInPin = Pin;
+								break;
+							}
+						}
+						if (!ExecInPin)
+						{
+							for (UEdGraphPin* Pin : CallNode->Pins)
+							{
+								if (Pin && Pin->Direction == EGPD_Input && !IsDynamicAddPin(Pin)
+									&& CallNode->IsParameterMapPin(Pin))
+								{
+									ExecInPin = Pin;
+									break;
+								}
+							}
+						}
+						if (!ExecInPin)
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::UnknownInput, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("DI FunctionCall '%s' received :in exec wire but has no ParameterMap exec input pin."), *DiFuncName),
+								FString(), ExecInForm->Line);
+							return false;
+						}
+						PendingWires.Add({ ExecInPin, ExecInForm, ExecInForm->Line });
+					}
 
 					for (const auto& IW : SigInputWires)
 					{
@@ -2653,9 +3117,9 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					if (!CalledScript)
 					{
 						FString ScriptErr;
-						if (!Bridge::ResolveScriptAsset(ScriptSpec, ENiagaraScriptUsage::Function, CalledScript, ScriptErr))
+						if (!Bridge::ResolveScriptAsset(ScriptSpec, ENiagaraScriptUsage::Function, CalledScript, ScriptErr, ContextSystem))
 						{
-							if (!Bridge::ResolveScriptAsset(ScriptSpec, ENiagaraScriptUsage::DynamicInput, CalledScript, ScriptErr))
+							if (!Bridge::ResolveScriptAsset(ScriptSpec, ENiagaraScriptUsage::DynamicInput, CalledScript, ScriptErr, ContextSystem))
 							{
 								OutError = FGraphDslError::Make(ErrorCodes::UnknownScript, EGraphDslErrorKind::BadArgs, ScriptErr, FString(), Spec.Line);
 								return false;
@@ -3828,7 +4292,8 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 						OutSrcPin = Exact;
 						return true;
 					}
-					if (RightPin.Equals(TEXT("ParameterMap"), ESearchCase::IgnoreCase))
+					if (RightPin.Equals(TEXT("ParameterMap"), ESearchCase::IgnoreCase)
+						|| RightPin.Equals(TEXT("None"), ESearchCase::IgnoreCase))
 					{
 						for (UEdGraphPin* P : SrcNode->Pins)
 						{
@@ -3987,9 +4452,10 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 		const UNiagaraSystem& ContextSystem,
 		const UNiagaraScript& Script,
 		FDslForm& OutForm,
-		FGraphDslError& OutError)
+		FGraphDslError& OutError,
+		const FString& OverrideName)
 	{
-		return RaiseScriptImpl(&ContextSystem, Script, /*bStandalone=*/false, OutForm, OutError);
+		return RaiseScriptImpl(&ContextSystem, Script, /*bStandalone=*/false, OutForm, OutError, OverrideName);
 	}
 
 	bool LowerScratchPadScript(
@@ -4062,7 +4528,18 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 
 		// Locate existing scratch pad script or create a brand-new one via UNiagaraScratchPadViewModel.
 		UNiagaraScript* TargetScript = FindScratchPadScript(System, ScriptName);
-		if (!TargetScript)
+		if (TargetScript)
+		{
+			// Skip mutating an existing (including inherited ParentScratchPads) script when the DSL form is already identical.
+			FDslForm ExistingForm;
+			FGraphDslError IgnoreErr;
+			if (RaiseScratchPadScript(System, *TargetScript, ExistingForm, IgnoreErr, ScriptName)
+				&& Comments::FormsEqualWithComments(ExistingForm, Form, /*bIgnoreMetaKeywords=*/false))
+			{
+				return true;
+			}
+		}
+		else
 		{
 			UNiagaraScratchPadViewModel* ScratchPadVM = Session.GetSystemViewModel()->GetScriptScratchPadViewModel();
 			if (!ScratchPadVM)

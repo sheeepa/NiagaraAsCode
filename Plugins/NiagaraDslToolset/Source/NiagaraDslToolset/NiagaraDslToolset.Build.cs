@@ -50,6 +50,7 @@ public class NiagaraDslToolset : ModuleRules
 			"NiagaraEditor",
 			"NiagaraShader",
 			"Projects",
+			"RenderCore",
 			"Sequencer",
 			"Slate",
 			"SlateCore",

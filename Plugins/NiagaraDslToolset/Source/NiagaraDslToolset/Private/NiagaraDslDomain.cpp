@@ -348,7 +348,12 @@ namespace UE::GraphDsl::NiagaraDsl
 					TEXT("A standalone UNiagaraScript document must contain exactly one top-level (script `Name` ...) container."));
 				return false;
 			}
-			return ScratchPad::LowerStandaloneScript(*Script, *Docs[0].Form, OutError);
+			const bool bOk = ScratchPad::LowerStandaloneScript(*Script, *Docs[0].Form, OutError);
+			if (bOk && Bridge::IsGpuOnlyStandaloneScript(*Script))
+			{
+				OutWarnings.Add(TEXT("Standalone script targets GPU-only execution (e.g. Simulation Stage or GPU-only DataInterface): Niagara graph and HLSL translation passed; compile a host GPU UNiagaraSystem with bWaitForGPUShaders=true to validate GPU compute shaders."));
+			}
+			return bOk;
 		}
 		if (UNiagaraEffectType* EffectType = Cast<UNiagaraEffectType>(Asset))
 		{
@@ -405,9 +410,14 @@ namespace UE::GraphDsl::NiagaraDsl
 					TEXT("Standalone UNiagaraScript only accepts a top-level (script ...) container."), FString(), EntryForm.Line);
 				return EGraphDslOpResult::Failed;
 			}
-			return ScratchPad::LowerStandaloneScript(*Script, EntryForm, OutError)
+			const EGraphDslOpResult Res = ScratchPad::LowerStandaloneScript(*Script, EntryForm, OutError)
 				? EGraphDslOpResult::Succeeded
 				: EGraphDslOpResult::Failed;
+			if (Res == EGraphDslOpResult::Succeeded && Bridge::IsGpuOnlyStandaloneScript(*Script))
+			{
+				AddOpWarning(Script, TEXT("Standalone script targets GPU-only execution (e.g. Simulation Stage or GPU-only DataInterface): Niagara graph and HLSL translation passed; compile a host GPU UNiagaraSystem with bWaitForGPUShaders=true to validate GPU compute shaders."));
+			}
+			return Res;
 		}
 		if (UNiagaraEffectType* EffectType = Cast<UNiagaraEffectType>(Asset))
 		{

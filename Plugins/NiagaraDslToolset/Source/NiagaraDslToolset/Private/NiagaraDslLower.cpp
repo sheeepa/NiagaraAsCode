@@ -2286,21 +2286,8 @@ namespace UE::GraphDsl::NiagaraDsl
 				}
 			}
 
-			// 2. Process (scratch-pad ...) scripts BEFORE emitters so emitters can immediately mount them!
-			for (const Forms::FDslDocument& Doc : Docs)
-			{
-				if (Doc.Head.Equals(TEXT("scratch-pad"), ESearchCase::IgnoreCase))
-				{
-					WrittenScratchPads.Add(Doc.Name.ToLower());
-					if (!ScratchPad::LowerScratchPadScript(Session, System, *Doc.Form, OutError))
-					{
-						return false;
-					}
-				}
-			}
-
-			// 3. Pre-create any missing emitters so cross-emitter EventHandler :source-emitter
-			// references resolve cleanly even on forward references in the same DSL document.
+			// 2. Pre-create any missing emitters BEFORE lowering scratch-pads so inherited emitters populate
+			// their ParentScratchPads (preventing duplicate scratch-pads) and forward EventHandler refs resolve.
 			for (const Forms::FDslDocument& Doc : Docs)
 			{
 				if (Doc.Head.Equals(TEXT("emitter"), ESearchCase::IgnoreCase))
@@ -2338,6 +2325,19 @@ namespace UE::GraphDsl::NiagaraDsl
 				}
 			}
 
+			// 3. Process (scratch-pad ...) scripts BEFORE lowering emitter stages so modules can immediately mount them!
+			for (const Forms::FDslDocument& Doc : Docs)
+			{
+				if (Doc.Head.Equals(TEXT("scratch-pad"), ESearchCase::IgnoreCase))
+				{
+					WrittenScratchPads.Add(Doc.Name.ToLower());
+					if (!ScratchPad::LowerScratchPadScript(Session, System, *Doc.Form, OutError))
+					{
+						return false;
+					}
+				}
+			}
+
 			// 4. Lower all emitters.
 			for (const Forms::FDslDocument& Doc : Docs)
 			{
@@ -2364,14 +2364,19 @@ namespace UE::GraphDsl::NiagaraDsl
 
 		// Emit GraphDsl standard Upsert warnings for omitted existing scratch-pad scripts and emitters.
 #if WITH_EDITORONLY_DATA
-		for (const UNiagaraScript* SP : System.ScratchPadScripts)
 		{
-			if (SP && !WrittenScratchPads.Contains(SP->GetName().ToLower()))
+			TArray<ScratchPad::FCollectedScratchPad> CollectedScratchPads;
+			ScratchPad::CollectSystemScratchPads(System, CollectedScratchPads);
+			for (const ScratchPad::FCollectedScratchPad& Entry : CollectedScratchPads)
 			{
-				Diag.Warn(UpsertKeptWarning(
-					FString::Printf(TEXT("scratch-pad `%s`"), *SP->GetName()),
-					TEXT("scratch-pad"),
-					FString::Printf(TEXT("`%s`"), *SP->GetName())));
+				if (Entry.Script && !WrittenScratchPads.Contains(Entry.DslName.ToLower())
+					&& !WrittenScratchPads.Contains(Entry.Script->GetName().ToLower()))
+				{
+					Diag.Warn(UpsertKeptWarning(
+						FString::Printf(TEXT("scratch-pad `%s`"), *Entry.DslName),
+						TEXT("scratch-pad"),
+						FString::Printf(TEXT("`%s`"), *Entry.DslName)));
+				}
 			}
 		}
 #endif

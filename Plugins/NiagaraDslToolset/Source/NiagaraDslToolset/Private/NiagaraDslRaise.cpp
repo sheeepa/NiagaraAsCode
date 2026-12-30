@@ -917,41 +917,13 @@ namespace UE::GraphDsl::NiagaraDsl
 			OutForms.Add(MoveTemp(SysForm));
 
 #if WITH_EDITORONLY_DATA
-			TArray<UNiagaraScript*> ScratchScripts;
-			TSet<const UNiagaraScript*> SeenScratch;
-			for (UNiagaraScript* SP : System.ScratchPadScripts)
+			TArray<ScratchPad::FCollectedScratchPad> CollectedScratchPads;
+			ScratchPad::CollectSystemScratchPads(System, CollectedScratchPads);
+			for (const ScratchPad::FCollectedScratchPad& Entry : CollectedScratchPads)
 			{
-				if (SP && !SeenScratch.Contains(SP))
-				{
-					SeenScratch.Add(SP);
-					ScratchScripts.Add(SP);
-				}
-			}
-			for (const FNiagaraEmitterHandle& Handle : System.GetEmitterHandles())
-			{
-				if (const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData())
-				{
-					if (Data->ScratchPads)
-					{
-						for (UNiagaraScript* SP : Data->ScratchPads->Scripts)
-						{
-							if (SP && !SeenScratch.Contains(SP))
-							{
-								SeenScratch.Add(SP);
-								ScratchScripts.Add(SP);
-							}
-						}
-					}
-				}
-			}
-			ScratchScripts.Sort([](const UNiagaraScript& A, const UNiagaraScript& B)
-			{
-				return A.GetName() < B.GetName();
-			});
-			for (const UNiagaraScript* SP : ScratchScripts)
-			{
+				if (!Entry.Script) continue;
 				FDslForm SPForm;
-				if (!ScratchPad::RaiseScratchPadScript(System, *SP, SPForm, OutError))
+				if (!ScratchPad::RaiseScratchPadScript(System, *Entry.Script, SPForm, OutError, Entry.DslName))
 				{
 					return false;
 				}
@@ -993,15 +965,21 @@ namespace UE::GraphDsl::NiagaraDsl
 
 		if (Segments.Num() == 2 && Segments[0].Equals(TEXT("scratch-pad"), ESearchCase::IgnoreCase))
 		{
-			if (const UNiagaraScript* SP = ScratchPad::FindScratchPadScript(System, Segments[1]))
+			TArray<ScratchPad::FCollectedScratchPad> CollectedScratchPads;
+			ScratchPad::CollectSystemScratchPads(System, CollectedScratchPads);
+			for (const ScratchPad::FCollectedScratchPad& Entry : CollectedScratchPads)
 			{
-				FDslForm SPForm;
-				if (!ScratchPad::RaiseScratchPadScript(System, *SP, SPForm, OutError))
+				if (Entry.Script && (Entry.DslName.Equals(Segments[1], ESearchCase::IgnoreCase)
+					|| Entry.Script->GetName().Equals(Segments[1], ESearchCase::IgnoreCase)))
 				{
-					return false;
+					FDslForm SPForm;
+					if (!ScratchPad::RaiseScratchPadScript(System, *Entry.Script, SPForm, OutError, Entry.DslName))
+					{
+						return false;
+					}
+					OutForms.Add(MoveTemp(SPForm));
+					return true;
 				}
-				OutForms.Add(MoveTemp(SPForm));
-				return true;
 			}
 			OutError = FGraphDslError::Make(ErrorCodes::InvalidScope, EGraphDslErrorKind::BadArgs,
 				FString::Printf(TEXT("Scratch pad script '%s' was not found in system '%s'."), *Segments[1], *System.GetName()));
@@ -1058,28 +1036,18 @@ namespace UE::GraphDsl::NiagaraDsl
 		}
 
 #if WITH_EDITORONLY_DATA
-		if (const FVersionedNiagaraEmitterData* EmitterData = Emitter.GetLatestEmitterData())
 		{
-			if (EmitterData->ScratchPads)
+			TArray<ScratchPad::FCollectedScratchPad> CollectedScratchPads;
+			ScratchPad::CollectSystemScratchPads(Session.GetSystem(), CollectedScratchPads);
+			for (const ScratchPad::FCollectedScratchPad& Entry : CollectedScratchPads)
 			{
-				TArray<UNiagaraScript*> ScratchScripts;
-				for (UNiagaraScript* SP : EmitterData->ScratchPads->Scripts)
+				if (!Entry.Script) continue;
+				FDslForm SPForm;
+				if (!ScratchPad::RaiseScratchPadScript(Session.GetSystem(), *Entry.Script, SPForm, OutError, Entry.DslName))
 				{
-					if (SP) ScratchScripts.Add(SP);
+					return false;
 				}
-				ScratchScripts.Sort([](const UNiagaraScript& A, const UNiagaraScript& B)
-				{
-					return A.GetName() < B.GetName();
-				});
-				for (const UNiagaraScript* SP : ScratchScripts)
-				{
-					FDslForm SPForm;
-					if (!ScratchPad::RaiseScratchPadScript(Session.GetSystem(), *SP, SPForm, OutError))
-					{
-						return false;
-					}
-					OutForms.Add(MoveTemp(SPForm));
-				}
+				OutForms.Add(MoveTemp(SPForm));
 			}
 		}
 #endif
