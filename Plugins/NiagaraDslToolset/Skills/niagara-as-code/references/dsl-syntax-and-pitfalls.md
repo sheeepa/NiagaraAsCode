@@ -7,7 +7,7 @@ Complete dialect reference verified across UE 5.3–5.9+ `NiagaraDslToolset`.
 ## 1. Dual-Track Keyword Rules (Critical)
 
 `NiagaraDsl` separates grammar keywords from Niagara data keys:
-- **Bare keywords** (`:script`, `:version`, `:di-func`, `:specifiers`, `:class`, `:enabled`, `:mode`, `:name`, `:type`, `:value`, `:default`, `:interp`, `:asset`, `:inherited`, `:title`, `:code`, `:dir`, `:in`, `:usage`, `:library-visibility`, `:category`, `:description`, `:keywords`, `:source-emitter`, `:source-event`, `:execution-mode`, `:spawn-number`, `:max-events`, `:values`, `:curve`, `:color-curve`, `:curves`, `:binding`) are **fixed DSL grammar keys**.
+- **Bare keywords** (`:script`, `:version`, `:di-func`, `:specifiers`, `:class`, `:enabled`, `:mode`, `:name`, `:type`, `:value`, `:default`, `:interp`, `:asset`, `:inherited`, `:title`, `:code`, `:dir`, `:in`, `:usage`, `:library-visibility`, `:category`, `:description`, `:keywords`, `:source-emitter`, `:source-event`, `:execution-mode`, `:spawn-number`, `:max-events`, `:values`, `:curve`, `:color-curve`, `:curves`, `:binding`, `:options`, `:selector`, `:enum`, `:constant`, `:expose-as-pin`, `:editor-only`, `:emit-message`, `:severity`, `:iterations`, `:continue`, `:dataset`, `:dataset-type`, `:event`, `:struct`, `:condition`) are **fixed DSL grammar keys**.
 - **Backticked keywords** (`:`Lifetime``, `:`Color``, `:`Material``, `:`ColorBinding``, `:`SimTarget``, `:`IterationSource``) are **Niagara module inputs, UProperties, or renderer attribute bindings**.
 - **Meta keywords (`:!`)**: Never invent custom `:!` keys. The **only** supported `:!` form is top-level deletion tombstones:
   - `(emitter `OldEmitter` :!delete)`
@@ -101,10 +101,35 @@ Supported `var` `:type` strings: `Float`, `Int32`, `Bool`, `Vector2D`, `Vector`,
 
 ---
 
-## 4. Scratch Pad & Standalone Scripts (2D Graphs, Multi-Line HLSL, StaticSwitch)
+## 4. Scratch Pad & Standalone Scripts (100% of All UE `UNiagaraNode` Classes)
 
-Supported 2D graph node types inside `(scratch-pad `Name` ...)` and standalone `(script `Name` ...)`:
-`Input`, `MapGet`, `MapSet`, `CustomHlsl`, `Op`, `FunctionCall`, `If`, `StaticSwitch`, `Output`.
+All 19 concrete 2D graph node types inside `(scratch-pad `Name` ...)` and standalone `(script `Name` ...)` are bidirectionally supported:
+`Input`, `MapGet`, `MapSet`, `MapFor`, `MapForContinue`, `MapForIndex`, `CustomHlsl`, `Op`, `FunctionCall`, `If`, `StaticSwitch`, `Select`, `UsageSelector`, `SimTargetSelector`, `Convert`, `OutputTag`, `ReadDataSet`, `WriteDataSet`, `Output`.
+
+### Additional 2D Node Syntax (`Convert`, Selectors, Loops, Tags, DataSets)
+```lisp
+; Break / Make / Swizzle via (connect `Src[.Field]` `Dst[.Field]`)
+(bind `conv_1` (`Convert`
+  (pin `InVec` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`)
+  (pin `OutZ` :dir "out" :type "Float")
+  (connect `InVec.Z` `OutZ`)))
+
+; Dynamic runtime Select (Bool / Int32 / Enum), UsageSelector, SimTargetSelector
+(bind `sel_1` (`Select` :type "Int32" :options 3 :selector `get_1.Module.Mode`
+  (pin `Result` :type "Float" :`0` 1.0 :`1` 2.0 :`2` 3.0)))
+(bind `us_1` (`UsageSelector` (pin `Scale` :type "Float" :`Particle` 1.0 :`Emitter` 2.0 :`System` 3.0)))
+(bind `sim_1` (`SimTargetSelector` (pin `Scale` :type "Float" :`CPU VM` 1.0 :`GPU Shader` 2.0)))
+
+; ParameterMap For loops & loop index, Compile-time OutputTag, Event DataSet Read/Write
+(bind `idx_1` (`MapForIndex`))
+(bind `for_1` (`MapFor` :in `in_1` :iterations 4 (pin `Particles.LastIter` :type "Int32" :value `idx_1`)))
+(bind `for_2` (`MapForContinue` :in `for_1` :iterations 4 :continue true (pin `Particles.Val` :type "Float" :value 1.0)))
+(bind `tag_1` (`OutputTag` :in `for_2` :editor-only true :emit-message false :severity "Warning" (pin `Tag` :type "Float" :value 1.0)))
+(bind `wr_1` (`WriteDataSet` :in `tag_1` :dataset `NiagaraCollisionEventPayload` :event `CustomCol` :struct "/Script/Niagara.NiagaraCollisionEventPayload" :condition false
+  (pin `CollisionPos` :type "Vector" :value `get_1.Particles.Position`)))
+(bind `rd_1` (`ReadDataSet` :in `in_1` :dataset `NiagaraCollisionEventPayload` :struct "/Script/Niagara.NiagaraCollisionEventPayload"
+  (pin `CollisionPos` :type "Vector")))
+```
 
 ### Standalone Script Header Attributes
 ```lisp

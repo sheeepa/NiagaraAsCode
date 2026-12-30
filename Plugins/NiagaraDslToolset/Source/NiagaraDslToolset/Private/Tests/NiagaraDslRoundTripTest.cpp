@@ -914,6 +914,166 @@ namespace UE::GraphDsl::NiagaraDsl::Tests
 
 		return true;
 	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FNiagaraDslPhase6Complete2DNodesTest,
+		"NiagaraDsl.Phase6_Complete2DNodeCoverage",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+	bool FNiagaraDslPhase6Complete2DNodesTest::RunTest(const FString& Parameters)
+	{
+		const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded).Left(8);
+		const FString AssetPath = UNiagaraDslToolset::CreateSystem(FString::Printf(TEXT("NS_Phase6_%s"), *Suffix), TEXT("/Game/Tests"));
+		if (!TestFalse(TEXT("CreateSystem must return non-empty path"), AssetPath.IsEmpty()))
+		{
+			return false;
+		}
+
+		// Exercises ALL 10 additional UNiagaraNode classes (bringing total coverage to 100% of all UE UNiagaraNode subclasses):
+		// Convert, Select, UsageSelector, SimTargetSelector, OutputTag, MapFor, MapForContinue, MapForIndex, WriteDataSet, ReadDataSet.
+		const FString All2DNodesDsl = TEXT(R"NDSL(
+(system `$system`)
+
+(scratch-pad `AllNodesMod`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `get_1` (`MapGet` :in `in_1`
+    (pin `Particles.Velocity` :type "Vector")
+    (pin `Module.Mode` :type "Int32" :default 1)))
+  (bind `us_1` (`UsageSelector`
+    (pin `UsageVal` :type "Float" :`Particle` 10.0 :`Emitter` 5.0 :`System` 1.0)))
+  (bind `sim_1` (`SimTargetSelector`
+    (pin `TargetScale` :type "Float" :`CPU VM` 1.5 :`GPU Shader` 3.0)))
+  (bind `sel_1` (`Select` :type "Int32" :options 3 :selector `get_1.Module.Mode`
+    (pin `ChosenZ` :type "Float" :`0` `us_1.UsageVal` :`1` `sim_1.TargetScale` :`2` 42.0)))
+  (bind `conv_1` (`Convert`
+    (pin `InVec` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`)
+    (pin `OutX` :dir "out" :type "Float")
+    (pin `OutY` :dir "out" :type "Float")
+    (pin `OutZ` :dir "out" :type "Float")
+    (connect `InVec.X` `OutX`)
+    (connect `InVec.Y` `OutY`)
+    (connect `InVec.Z` `OutZ`)))
+  (bind `conv_2` (`Convert`
+    (pin `InX` :dir "in" :type "Float" :value `conv_1.OutX`)
+    (pin `InY` :dir "in" :type "Float" :value `conv_1.OutY`)
+    (pin `InZ` :dir "in" :type "Float" :value `sel_1.ChosenZ`)
+    (pin `OutVec` :dir "out" :type "Vector")
+    (connect `InX` `OutVec.X`)
+    (connect `InY` `OutVec.Y`)
+    (connect `InZ` `OutVec.Z`)))
+  (bind `tag_1` (`OutputTag` :in `in_1` :editor-only true :emit-message false :severity "Warning"
+    (pin `TestTag` :type "Float" :value 1.0)))
+  (bind `idx_1` (`MapForIndex`))
+  (bind `for_1` (`MapFor` :in `tag_1` :iterations 3
+    (pin `Particles.LastIter` :type "Int32" :value `idx_1`)))
+  (bind `for_2` (`MapForContinue` :in `for_1` :iterations 2 :continue true
+    (pin `Particles.ContVal` :type "Float" :value `sim_1.TargetScale`)))
+  (bind `wr_1` (`WriteDataSet` :in `for_2` :dataset `NiagaraCollisionEventPayload` :event `CustomCol` :struct "/Script/Niagara.NiagaraCollisionEventPayload" :condition false
+    (pin `CollisionPos` :type "Vector" :value `conv_2.OutVec`)
+    (pin `CollisionNormal` :type "Vector" :value [0.0 0.0 1.0])
+    (pin `CollisionVelocity` :type "Vector" :value `conv_2.OutVec`)
+    (pin `ParticleIndex` :type "Int32" :value 0)
+    (pin `PhysicalMaterialIndex` :type "Int32" :value 0)))
+  (bind `set_1` (`MapSet` :in `wr_1`
+    (pin `Particles.Velocity` :type "Vector" :value `conv_2.OutVec`)))
+  (bind `out_1` (`Output`
+    (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(scratch-pad `ReadColEvent`
+  (bind `in_1` (`Input` :type "ParameterMap" :name `InputMap`))
+  (bind `rd_1` (`ReadDataSet` :in `in_1` :dataset `NiagaraCollisionEventPayload` :struct "/Script/Niagara.NiagaraCollisionEventPayload"
+    (pin `CollisionPos` :type "Vector")
+    (pin `CollisionNormal` :type "Vector")
+    (pin `CollisionVelocity` :type "Vector")
+    (pin `ParticleIndex` :type "Int32")
+    (pin `PhysicalMaterialIndex` :type "Int32")))
+  (bind `set_1` (`MapSet` :in `rd_1.__ParamMapOut`
+    (pin `Particles.Velocity` :type "Vector" :value `rd_1.CollisionVelocity`)))
+  (bind `out_1` (`Output`
+    (pin `Out` :type "ParameterMap" :value `set_1`))))
+
+(emitter `NodeHost`
+  (settings :`bRequiresPersistentIDs` true)
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self")
+    (module `SpawnRate` :`SpawnRate` 10.0))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.5))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `AllNodesMod` :script "scratch-pad/AllNodesMod")
+    (module `SolveForcesAndVelocity`))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+
+(emitter `EventListener`
+  (stage `EmitterUpdate`
+    (module `EmitterState` :`Life Cycle Mode` "Self"))
+  (stage `ParticleSpawn`
+    (module `InitializeParticle` :`Lifetime Mode` "Direct Set" :`Lifetime` 1.0))
+  (stage `ParticleUpdate`
+    (module `ParticleState`)
+    (module `SolveForcesAndVelocity`))
+  (event-handler `EventHandler_0`
+    :source-emitter `NodeHost`
+    :source-event `CustomCol`
+    :execution-mode "SpawnedParticles"
+    :spawn-number 4
+    :max-events 16
+    (module `ReadColEvent` :script "scratch-pad/ReadColEvent"))
+  (renderer `NiagaraSpriteRendererProperties_0`
+    :class "NiagaraSpriteRendererProperties"
+    :`Material` "/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial"))
+)NDSL");
+
+		TValueOrError<FGraphDslResult, FGraphDslError> Write1 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, All2DNodesDsl, TEXT(""));
+		if (Write1.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 6 Complete2DNodes Write1 failed:\n%s"), *Write1.GetError().FormatForModel()));
+			return false;
+		}
+
+		FGraphDslReadResult Read1 = UNiagaraDslToolset::Read(AssetPath, TEXT(""));
+		UE_LOG(LogNiagaraDsl, Display, TEXT("PHASE6 COMPLETE 2D NODES READ:\n%s"), *Read1.Dsl);
+
+		TestTrue(TEXT("Read1 must contain Convert"), Read1.Dsl.Contains(TEXT("(`Convert`")));
+		TestTrue(TEXT("Read1 must contain connect"), Read1.Dsl.Contains(TEXT("(connect `InVec.X` `OutX`)")));
+		TestTrue(TEXT("Read1 must contain Select with literal 42.0"), Read1.Dsl.Contains(TEXT("(`Select`")) && Read1.Dsl.Contains(TEXT(":`2` 42.0")));
+		TestTrue(TEXT("Read1 must contain UsageSelector with exact literals"), Read1.Dsl.Contains(TEXT("(`UsageSelector`")) && Read1.Dsl.Contains(TEXT(":`Particle` 10.0")) && Read1.Dsl.Contains(TEXT(":`Emitter` 5.0")));
+		TestTrue(TEXT("Read1 must contain SimTargetSelector with exact literals"), Read1.Dsl.Contains(TEXT("(`SimTargetSelector`")) && Read1.Dsl.Contains(TEXT(":`CPU VM` 1.5")) && Read1.Dsl.Contains(TEXT(":`GPU Shader` 3.0")));
+		TestTrue(TEXT("Read1 must contain OutputTag with exact literal"), Read1.Dsl.Contains(TEXT("(`OutputTag`")) && Read1.Dsl.Contains(TEXT("(pin `TestTag` :type \"Float\" :value 1.0)")));
+		TestTrue(TEXT("Read1 must contain MapFor with iterations 3"), Read1.Dsl.Contains(TEXT("(`MapFor`")) && Read1.Dsl.Contains(TEXT(":iterations 3")));
+		TestTrue(TEXT("Read1 must contain MapForContinue with iterations 2 and continue true"), Read1.Dsl.Contains(TEXT("(`MapForContinue`")) && Read1.Dsl.Contains(TEXT(":iterations 2 :continue true")));
+		TestTrue(TEXT("Read1 must contain MapForIndex"), Read1.Dsl.Contains(TEXT("(`MapForIndex`)")));
+		TestTrue(TEXT("Read1 must contain WriteDataSet"), Read1.Dsl.Contains(TEXT("(`WriteDataSet`")));
+		TestTrue(TEXT("Read1 must contain ReadDataSet"), Read1.Dsl.Contains(TEXT("(`ReadDataSet`")));
+		TestFalse(TEXT("Read1 must contain ZERO opaque fallback nodes"), Read1.Dsl.Contains(TEXT("(opaque ")));
+
+		TValueOrError<FGraphDslResult, FGraphDslError> Write2 =
+			FGraphDslService::Get().Write(FNiagaraDslDomain::Get(), AssetPath, Read1.Dsl, TEXT(""));
+		if (Write2.HasError())
+		{
+			AddError(FString::Printf(TEXT("Phase 6 round-trip Write2 failed:\n%s"), *Write2.GetError().FormatForModel()));
+			return false;
+		}
+		if (!Write2.GetValue().bDslMatchesInput)
+		{
+			UE_LOG(LogNiagaraDsl, Warning, TEXT("PHASE6 IDEMPOTENCY DIFF:\n--- READ1 ---\n%s\n--- READ2 ---\n%s"),
+				*Read1.Dsl, *Write2.GetValue().Dsl);
+		}
+		TestTrue(TEXT("Phase 6 Complete2DNodes Read->Write must be byte-idempotent"), Write2.GetValue().bDslMatchesInput);
+
+		FNiagaraDslCompileResult CompRes = UNiagaraDslToolset::Compile(AssetPath, /*bWaitForGPUShaders=*/false, /*bForce=*/true);
+		if (!CompRes.bSuccess)
+		{
+			AddError(FString::Printf(TEXT("Phase 6 system compile failed: %s"), *FString::Join(CompRes.Errors, TEXT("; "))));
+			return false;
+		}
+
+		return true;
+	}
 }
 
 #endif

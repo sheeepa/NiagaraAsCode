@@ -157,6 +157,7 @@ namespace UE::GraphDsl::NiagaraDsl
 			TEXT("set"),
 			TEXT("renderer"),
 			TEXT("pin"),
+			TEXT("connect"),
 			TEXT("inherits"),
 			TEXT("opaque"),
 		};
@@ -210,6 +211,7 @@ namespace UE::GraphDsl::NiagaraDsl
 			TEXT("set"),
 			TEXT("renderer"),
 			TEXT("pin"),
+			TEXT("connect"),
 			TEXT("inherits"),
 			TEXT("opaque"),
 			TEXT("link"),

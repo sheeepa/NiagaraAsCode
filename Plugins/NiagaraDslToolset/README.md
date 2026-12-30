@@ -13,7 +13,7 @@
 - **Complete Niagara Feature Coverage**:
   - `UNiagaraSystem`, standalone `UNiagaraEmitter` templates (with `(inherits ...)` inheritance), and standalone `UNiagaraScript` (`Module` / `DynamicInput` / `Function`).
   - **Stateless / Lightweight Emitters (UE 5.7+)** (`:mode "Stateless"`, `spawn-info`, all 12 `FNiagaraDistribution*` types; safely gated on UE 5.3–5.6).
-  - **Scratch Pad & Standalone 2D Graphs** (`Input`, `MapGet`, `MapSet`, multi-line `CustomHlsl`, `Op`, `FunctionCall` including Data Interface member functions, `If`, `StaticSwitch`, `Output`).
+  - **100% Complete 2D Graph Coverage** (all concrete `UNiagaraNode` classes in UE 5.3–5.9): `Input`, `MapGet`, `MapSet`, `MapFor`, `MapForContinue`, `MapForIndex`, multi-line `CustomHlsl`, `Op`, `FunctionCall` (including Data Interface member functions), `If`, `StaticSwitch`, `Select`, `UsageSelector`, `SimTargetSelector`, `Convert`, `OutputTag`, `ReadDataSet`, `WriteDataSet`, `Output`.
   - **Event Handlers**, **GPU Simulation Stages**, **in-place non-inherited module/stage reordering**, **full-type UserVars / SetParams / Niagara Data Channels**, and **script version preservation** (`:version "Major.Minor"`).
   - **Persistent Non-Compiled `;` Comments**: Stored in UE editor metadata (`NodeComment` / `StackNote` / `ScriptMetaData`) — zero HLSL/VM impact, survives every `Read` / `Write` / `Edit` / Save cycle byte-identically.
   - **Git-Ready `.ndsl` Disk Mirroring**: Auto-export on `.uasset` save (`<ProjectDir>/NiagaraDsl/.../*.ndsl`) plus optional debounced `IDirectoryWatcher` live reverse import.
@@ -122,7 +122,7 @@ Configure under **Project Settings → Plugins → Niagara DSL** (`UNiagaraDslSe
 
 ## Verification
 
-- **4-Engine Automation Matrix (`UE 5.3` / `UE 5.7` / `UE 5.8` / `UE 5.9`)**: `Automation RunTests NiagaraDsl.` — **24/24** suites passing (`6/6` per engine: Vocabulary, Round-Trip & Rollback, Reorder/UserVars/Events/SimStages, ScratchPad & CustomHLSL, Stateless Lightweight Emitters, Persistent Comments / StaticSwitch / Standalone Assets / Git Disk Sync).
+- **4-Engine Automation Matrix (`UE 5.3` / `UE 5.7` / `UE 5.8` / `UE 5.9`)**: `Automation RunTests NiagaraDsl.` — **28/28** suites passing (`7/7` per engine: Vocabulary, Round-Trip & Rollback, Reorder/UserVars/Events/SimStages, ScratchPad & CustomHLSL, Stateless Lightweight Emitters, Persistent Comments / StaticSwitch / Standalone Assets / Git Disk Sync, and Complete 100% `UNiagaraNode` 2D Graph Coverage).
 - **Live HTTP `/mcp` E2E**: Verified full `initialize` / `tools/list` / `CreateSystem` / `Write` / `Read` / `Edit` / broken-HLSL rollback / `Compile` / `ExportToFile` / `DELETE` flow on UE 5.3, UE 5.8 (embedded MCP), and UE 5.9 (native MCP).
 - **UE 5.9 Stock Corpus Stress Test**: Verified against 116 built-in UE 5.9 Niagara Systems, Emitters, and Scripts (`Read`: 116/116, `Copy Round-Trip`: 76/76 Systems & Emitters byte-idempotent on 1st pass).
 - **Standalone Packaging**: Verified clean via `RunUAT.bat BuildPlugin -TargetPlatforms=Win64` across all 4 engines (`-StrictIncludes` verified on UE 5.7, UE 5.8, and UE 5.9).

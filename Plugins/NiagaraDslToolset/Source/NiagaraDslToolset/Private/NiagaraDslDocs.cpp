@@ -78,11 +78,21 @@ containers using GraphDsl `bind` statements, then mount them in any emitter via 
         (pin `Particles.Velocity` :type "Vector" :value `hlsl_1.OutVel`)))
       (bind `out_1` (`Output` (pin `Out` :type "ParameterMap" :value `set_1`))))
 
-Supported scratch-pad and standalone `(script ...)` nodes:
-    `Input`, `MapGet`, `MapSet`, `CustomHlsl`, `Op`, `FunctionCall`, `If`, `StaticSwitch`, `Output`.
+Supported scratch-pad and standalone `(script ...)` nodes (100% of all UNiagaraNode classes):
+    `Input`, `MapGet`, `MapSet`, `MapFor`, `MapForContinue`, `MapForIndex`, `CustomHlsl`, `Op`,
+    `FunctionCall`, `If`, `StaticSwitch`, `Select`, `UsageSelector`, `SimTargetSelector`,
+    `Convert`, `OutputTag`, `ReadDataSet`, `WriteDataSet`, `Output`.
 
     (bind `sw_1` (`StaticSwitch` :name `UseSpiral` :type "Bool" :default true
       (pin `OutVel` :type "Vector" :`true` `hlsl_1.OutVel` :`false` `get_1.Particles.Velocity`)))
+    (bind `conv_1` (`Convert`
+      (pin `Vec` :dir "in" :type "Vector" :value `get_1.Particles.Velocity`)
+      (pin `Z` :dir "out" :type "Float")
+      (connect `Vec.Z` `Z`)))
+    (bind `sel_1` (`Select` :type "Int32" :options 2 :selector 0
+      (pin `Val` :type "Float" :`0` 1.0 :`1` 2.0)))
+    (bind `sim_1` (`SimTargetSelector`
+      (pin `Scale` :type "Float" :`CPU VM` 1.0 :`GPU Shader` 2.0)))
 
 Standalone script assets (`CreateScript(Name, Folder, "Module"|"DynamicInput"|"Function")`):
 

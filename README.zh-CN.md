@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.1.0-2ea44f?style=flat-square" alt="v1.1.0" /></a>
+  <a href="https://github.com/sheeepa/NiagaraAsCode/releases"><img src="https://img.shields.io/badge/version-v1.2.0-2ea44f?style=flat-square" alt="v1.2.0" /></a>
   <img src="https://img.shields.io/badge/UE-5.3%20--%205.9%2B-111827?style=flat-square" alt="UE 5.3 - 5.9+" />
   <img src="https://img.shields.io/badge/Niagara_能力覆盖-100%25-f59e0b?style=flat-square" alt="100% 覆盖" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT" /></a>
@@ -119,12 +119,12 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 | **继承与脚本版本** | `(inherits ...)` 发射器继承、父级参数/开关/设置覆盖与重置、旧版未公开脚本 `:version "Major.Minor"` 保留 |
 | **全阶段堆栈与重排** | `SystemSpawn`、`SystemUpdate`、`EmitterSpawn`、`EmitterUpdate`、`ParticleSpawn`、`ParticleUpdate` 模块增删改、启停与原地重排 |
 | **全类型数值与表达式** | 标量、向量、HDR 颜色、枚举、资产/材质路径、三次浮点与 HDR `color-curve`、`link`、嵌套 `dynamic`、行内 `hlsl`、Data Interface、Data Channel |
-| **完整 2D 节点图** | 系统与独立发射器 **Scratch Pad** 及独立 **Script**：`Input`、`MapGet`、`MapSet`、多行 `CustomHlsl`、`Op`、`FunctionCall`（含 `:di-func`）、`If`、`StaticSwitch`、`Output` |
+| **完整 2D 节点图** | **100% 覆盖 UE 全部 `UNiagaraNode` 类**（Scratch Pad 与独立 Script）：`Input`、`MapGet`、`MapSet`、`MapFor`、`MapForContinue`、`MapForIndex`、多行 `CustomHlsl`、`Op`、`FunctionCall`（含 `:di-func`）、`If`、`StaticSwitch`、`Select`、`UsageSelector`、`SimTargetSelector`、`Convert`、`OutputTag`、`ReadDataSet`、`WriteDataSet`、`Output` |
 | **Stateless 轻量发射器（UE 5.7+）** | `:mode "Stateless"` 轻量发射器、`spawn-info`、模块栈及全部 12 种 `FNiagaraDistribution*` 子类（无引擎私有头文件依赖；UE 5.3–5.6 安全提示不支持） |
 | **高级特效机制** | 跨发射器 **Event Handlers**、**GPU Simulation Stages**、`user-vars`、`SetParams`、全类型渲染器（Sprite / Ribbon / Mesh / Light / Component / Decal 等） |
 | **编辑器协作与安全** | 不进编译的永久 `;` 注释、编辑器实时刷新、`Ctrl+Z` 撤销、`Revision` 并发锁、编译失败自动回滚、Git `.ndsl` 自动镜像 |
 
-<sub>材质本身仍在 UE 材质编辑器中制作，`.ndsl` 直接引用任意材质资产路径。2D 脚本图中少数纯连线辅助或历史节点（`Convert` 拆拼分量、旧版 `Select`、`ParameterMapFor`、`ReadDataSet` / `WriteDataSet`）刻意未单造语法——它们用 `CustomHlsl`、`StaticSwitch` 与 Data Interface 调用即可更干净地实现；读取含这些节点的历史资产时也会自动原样安全保留。</sub>
+<sub>材质本身仍在 UE 材质编辑器中制作，`.ndsl` 直接引用任意材质资产路径。Unreal Engine 5.3–5.9 内的全部实体 `UNiagaraNode` 节点类均已实现 100% 双向读写编译，无任何遗漏节点；`(opaque ...)` 仅作为未来引擎新节点或第三方自定义 C++ 节点的前向安全兜底。</sub>
 
 ## 快速开始
 
@@ -149,13 +149,14 @@ OutVel = Vel + (tangent * Strength + inward + float3(0.0, 0.0, Lift)) * Dt;"
 | **编译与对比** | `Compile`（支持 `bWaitForGPUShaders`）、`Diff` |
 | **Git 镜像** | `ExportToFile`、`ImportFromFile`、`SyncFolderToDisk`、`SetDiskSyncOptions` |
 
-## 四代引擎真机实测（`v1.1.0`）
+## 四代引擎真机实测（`v1.2.0`）
 
 以下全部真实场景均在 **UE 5.3、UE 5.7、UE 5.8、UE 5.9** 四代引擎上真机跑通（零报错，四版本 `RunUAT BuildPlugin` 独立插件打包全绿）：
 
 - **完整系统读写一致与异常回滚**：从零生成包含 User 参数、嵌套动态输入、行内 HLSL、三次浮点曲线、HDR 颜色曲线与渲染器的完整特效；验证导出再写回**字节级 100% 相同**，并验证故意写入非法模块时整笔自动回滚、绝不弄脏资产。
 - **复杂机制与原地调序**：实测全类型 User 变量（材质、静态网格、曲线、Data Channel）、跨发射器事件链（死亡事件触发二次爆炸）、多阶段 GPU Simulation Stages，以及**原地调换模块顺序且保留原节点 GUID**。
 - **2D Scratch Pad 节点图与错 HLSL 熔断**：纯文本编写自定义多行 `CustomHlsl` 节点图并挂载进发射器；故意改坏一行 HLSL 语法，实测编译器当场拦截并把节点图**原样字节级回滚**。
+- **100% 全量 2D `UNiagaraNode` 覆盖验证**：从零编写、编译并验证全部剩余 10 类引擎 2D 节点（`Convert` 拆拼连线、`Select`、`UsageSelector`、`SimTargetSelector`、`OutputTag`、`MapFor` / `MapForContinue` / `MapForIndex`、`WriteDataSet` / `ReadDataSet` 事件读写）**往返字节级 100% 一致，零 `(opaque ...)` 退化**。
 - **Stateless 轻量发射器（UE 5.7+）**：实测完整 Stateless 发射器、生成配置与全部 12 种 Distribution 读写编译（在无此特性的 UE 5.3–5.6 上安全提示、不崩溃）。
 - **永久注释、静态开关、三大独立资产与 Git 同步**：实测 `;` 注释往返不丢、`StaticSwitch` 编译期分支、独立 Emitter 模板继承与独立 Script 从零创建，以及 `.ndsl` 硬盘导出 / 导入 / Diff 全闭环。
 - **116 个 UE 官方内置资产压测**：遍历 UE 5.9 官方自带的全部 **116 个** Niagara 资产，**116 / 116** 全部无崩溃读出，其中 **76 / 76** 个 System & Emitter 首遍往返零差异。

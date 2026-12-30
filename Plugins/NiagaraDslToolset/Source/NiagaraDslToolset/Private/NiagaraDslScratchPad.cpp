@@ -9,6 +9,7 @@
 #include "GraphDsl/DslNames.h"
 #include "GraphDsl/DslValueForms.h"
 #include "Modules/ModuleManager.h"
+#include "NiagaraCommon.h"
 #include "NiagaraDataInterface.h"
 #include "NiagaraEditorModule.h"
 #include "NiagaraEmitter.h"
@@ -278,33 +279,18 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			{
 				return false;
 			}
-			if (TypeDef == FNiagaraTypeDefinition::GetFloatDef())
+			if (TypeDef.IsEnum())
 			{
-				const float V = FCString::Atof(*Pin.DefaultValue);
-				return Codec::RaiseBytesValue(TypeDef, reinterpret_cast<const uint8*>(&V), sizeof(float), OutForm);
+				OutForm = FDslForm::MakeString(Pin.DefaultValue);
+				return true;
 			}
-			if (TypeDef == FNiagaraTypeDefinition::GetIntDef())
+			// Prefer Niagara's official pin-default decoder (handles scalar, vector, color, quat, position, struct).
+			const FNiagaraVariable Var = UEdGraphSchema_Niagara::PinToNiagaraVariable(&Pin, /*bNeedsValue=*/true);
+			if (Var.IsDataAllocated() && Var.GetSizeInBytes() > 0)
 			{
-				const int32 V = FCString::Atoi(*Pin.DefaultValue);
-				return Codec::RaiseBytesValue(TypeDef, reinterpret_cast<const uint8*>(&V), sizeof(int32), OutForm);
-			}
-			if (TypeDef == FNiagaraTypeDefinition::GetBoolDef())
-			{
-				FNiagaraBool B;
-				B.SetValue(Pin.DefaultValue.Equals(TEXT("true"), ESearchCase::IgnoreCase) || Pin.DefaultValue == TEXT("1"));
-				return Codec::RaiseBytesValue(TypeDef, reinterpret_cast<const uint8*>(&B), sizeof(FNiagaraBool), OutForm);
-			}
-			if (const UScriptStruct* Struct = TypeDef.GetScriptStruct())
-			{
-				const int32 Size = TypeDef.GetSize();
-				if (Size > 0)
+				if (Codec::RaiseBytesValue(Var.GetType(), Var.GetData(), Var.GetSizeInBytes(), OutForm))
 				{
-					TArray<uint8> Bytes;
-					Bytes.SetNumZeroed(Size);
-					if (const_cast<UScriptStruct*>(Struct)->ImportText(*Pin.DefaultValue, Bytes.GetData(), nullptr, PPF_None, nullptr, Struct->GetName()))
-					{
-						return Codec::RaiseBytesValue(TypeDef, Bytes.GetData(), Bytes.Num(), OutForm);
-					}
+					return true;
 				}
 			}
 			OutForm = FDslForm::MakeString(Pin.DefaultValue);
@@ -327,7 +313,14 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					++OutputCount;
 				}
 			}
-			if (OutputCount == 1 && (Owner->IsA<UNiagaraNodeInput>() || IsNodeClassNamed(Owner, TEXT("NiagaraNodeParameterMapSet"))))
+			if (OutputCount == 1 && (
+				Owner->IsA<UNiagaraNodeInput>()
+				|| IsNodeClassNamed(Owner, TEXT("NiagaraNodeParameterMapSet"))
+				|| IsNodeClassNamed(Owner, TEXT("NiagaraNodeParameterMapFor"))
+				|| IsNodeClassNamed(Owner, TEXT("NiagaraNodeParameterMapForWithContinue"))
+				|| IsNodeClassNamed(Owner, TEXT("NiagaraNodeParameterMapForIndex"))
+				|| IsNodeClassNamed(Owner, TEXT("NiagaraNodeOutputTag"))
+				|| IsNodeClassNamed(Owner, TEXT("NiagaraNodeWriteDataSet"))))
 			{
 				return Values::GraphName(NodeId);
 			}
@@ -343,11 +336,225 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 			if (Node->IsA<UNiagaraNodeOp>()) return TEXT("op");
 			if (Node->IsA<UNiagaraNodeFunctionCall>()) return TEXT("fn");
 			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapGet"))) return TEXT("get");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapForWithContinue"))) return TEXT("for");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapFor"))) return TEXT("for");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapForIndex"))) return TEXT("idx");
 			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapSet"))) return TEXT("set");
 			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeIf"))) return TEXT("if");
 			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeStaticSwitch"))) return TEXT("sw");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeSelect"))) return TEXT("sel");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeUsageSelector"))) return TEXT("us");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeSimTargetSelector"))) return TEXT("sim");
 			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeConvert"))) return TEXT("conv");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeOutputTag"))) return TEXT("tag");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeReadDataSet"))) return TEXT("rd");
+			if (IsNodeClassNamed(Node, TEXT("NiagaraNodeWriteDataSet"))) return TEXT("wr");
 			return TEXT("node");
+		}
+
+		UEdGraphPin* CreateDynamicPinBeforeAddPin(
+			UNiagaraNode* Node,
+			EEdGraphPinDirection Dir,
+			const FNiagaraTypeDefinition& TypeDef,
+			FName PinName)
+		{
+			if (!Node) return nullptr;
+			const UEdGraphSchema_Niagara* Schema = GetDefault<UEdGraphSchema_Niagara>();
+			int32 InsertIdx = INDEX_NONE;
+			for (int32 i = 0; i < Node->Pins.Num(); ++i)
+			{
+				if (Node->Pins[i] && Node->Pins[i]->Direction == Dir && IsDynamicAddPin(Node->Pins[i]))
+				{
+					InsertIdx = i;
+					break;
+				}
+			}
+			UEdGraphPin* NewPin = Node->CreatePin(Dir, Schema->TypeDefinitionToPinType(TypeDef), PinName, InsertIdx);
+			if (NewPin)
+			{
+				UNiagaraNode::SetPinDefaultToTypeDefaultIfUnset(NewPin);
+			}
+			return NewPin;
+		}
+
+		FString FormatCompileSeverity(uint8 RawVal)
+		{
+			switch (RawVal)
+			{
+			case 0: return TEXT("Log");
+			case 1: return TEXT("Display");
+			case 2: return TEXT("Warning");
+			case 3: return TEXT("Error");
+			default: return TEXT("Display");
+			}
+		}
+
+		bool ParseCompileSeverity(const FString& Str, uint8& OutVal)
+		{
+			if (Str.Equals(TEXT("Log"), ESearchCase::IgnoreCase)) { OutVal = 0; return true; }
+			if (Str.Equals(TEXT("Display"), ESearchCase::IgnoreCase)) { OutVal = 1; return true; }
+			if (Str.Equals(TEXT("Warning"), ESearchCase::IgnoreCase)) { OutVal = 2; return true; }
+			if (Str.Equals(TEXT("Error"), ESearchCase::IgnoreCase)) { OutVal = 3; return true; }
+			return false;
+		}
+
+		FString FormatDataSetType(ENiagaraDataSetType Type)
+		{
+			switch (Type)
+			{
+			case ENiagaraDataSetType::ParticleData: return TEXT("ParticleData");
+			case ENiagaraDataSetType::Shared: return TEXT("Shared");
+			case ENiagaraDataSetType::Event: return TEXT("Event");
+			default: return TEXT("Event");
+			}
+		}
+
+		bool ParseDataSetType(const FString& Str, ENiagaraDataSetType& OutType)
+		{
+			if (Str.Equals(TEXT("ParticleData"), ESearchCase::IgnoreCase)) { OutType = ENiagaraDataSetType::ParticleData; return true; }
+			if (Str.Equals(TEXT("Shared"), ESearchCase::IgnoreCase)) { OutType = ENiagaraDataSetType::Shared; return true; }
+			if (Str.Equals(TEXT("Event"), ESearchCase::IgnoreCase)) { OutType = ENiagaraDataSetType::Event; return true; }
+			return false;
+		}
+
+		const UStruct* ResolveDataSetStruct(const FString& StructPath)
+		{
+			if (StructPath.IsEmpty()) return nullptr;
+			if (const UScriptStruct* Found = FindObject<UScriptStruct>(nullptr, *StructPath))
+			{
+				return Found;
+			}
+			if (const UScriptStruct* Loaded = LoadObject<UScriptStruct>(nullptr, *StructPath))
+			{
+				return Loaded;
+			}
+			for (const FNiagaraTypeDefinition& PayloadType : FNiagaraTypeRegistry::GetRegisteredPayloadTypes())
+			{
+				if (const UScriptStruct* S = PayloadType.GetScriptStruct())
+				{
+					if (S->GetPathName().Equals(StructPath, ESearchCase::IgnoreCase)
+						|| S->GetName().Equals(StructPath, ESearchCase::IgnoreCase))
+					{
+						return S;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		bool PropertyToNiagaraTypeDef(const FProperty* Prop, FNiagaraTypeDefinition& OutType)
+		{
+			if (!Prop) return false;
+			if (Prop->IsA<FFloatProperty>() || Prop->IsA<FDoubleProperty>()) { OutType = FNiagaraTypeDefinition::GetFloatDef(); return true; }
+			if (Prop->IsA<FIntProperty>()) { OutType = FNiagaraTypeDefinition::GetIntDef(); return true; }
+			if (Prop->IsA<FBoolProperty>()) { OutType = FNiagaraTypeDefinition::GetBoolDef(); return true; }
+			if (const FEnumProperty* EnumProp = CastField<FEnumProperty>(Prop))
+			{
+				if (UEnum* E = EnumProp->GetEnum()) { OutType = FNiagaraTypeDefinition(E); return true; }
+			}
+			if (const FByteProperty* ByteProp = CastField<FByteProperty>(Prop))
+			{
+				if (ByteProp->Enum) { OutType = FNiagaraTypeDefinition(ByteProp->Enum); return true; }
+			}
+			if (const FStructProperty* StructProp = CastField<FStructProperty>(Prop))
+			{
+				UScriptStruct* S = StructProp->Struct;
+				if (!S) return false;
+				const FName SName = S->GetFName();
+				if (SName == NAME_Vector || SName == NAME_Vector3f) { OutType = FNiagaraTypeDefinition::GetVec3Def(); return true; }
+				if (SName == NAME_Vector2D || SName == NAME_Vector2f) { OutType = FNiagaraTypeDefinition::GetVec2Def(); return true; }
+				if (SName == NAME_Vector4 || SName == NAME_Vector4f) { OutType = FNiagaraTypeDefinition::GetVec4Def(); return true; }
+				if (SName == NAME_LinearColor) { OutType = FNiagaraTypeDefinition::GetColorDef(); return true; }
+				if (SName == NAME_Quat || SName == NAME_Quat4f) { OutType = FNiagaraTypeDefinition::GetQuatDef(); return true; }
+				if (S == FNiagaraTypeDefinition::GetPositionStruct()) { OutType = FNiagaraTypeDefinition::GetPositionDef(); return true; }
+				if (S == FNiagaraTypeDefinition::GetIDStruct()) { OutType = FNiagaraTypeDefinition::GetIDDef(); return true; }
+				OutType = FNiagaraTypeDefinition(S);
+				return OutType.IsValid();
+			}
+			return false;
+		}
+
+		bool ParseConvertEndpoint(
+			const FString& SpecStr,
+			const TMap<FString, UEdGraphPin*>& PinsByName,
+			UEdGraphPin*& OutPin,
+			TArray<FName>& OutPath)
+		{
+			OutPin = nullptr;
+			OutPath.Reset();
+			if (UEdGraphPin* const* Exact = PinsByName.Find(SpecStr))
+			{
+				OutPin = *Exact;
+				return true;
+			}
+			int32 BestLen = -1;
+			FString BestRest;
+			for (const auto& KV : PinsByName)
+			{
+				if (KV.Key.Len() > BestLen && SpecStr.StartsWith(KV.Key + TEXT("."), ESearchCase::CaseSensitive))
+				{
+					BestLen = KV.Key.Len();
+					OutPin = KV.Value;
+					BestRest = SpecStr.Mid(KV.Key.Len() + 1);
+				}
+			}
+			if (!OutPin)
+			{
+				return false;
+			}
+			TArray<FString> Parts;
+			BestRest.ParseIntoArray(Parts, TEXT("."), true);
+			for (const FString& Part : Parts)
+			{
+				OutPath.Add(FName(*Part));
+			}
+			return true;
+		}
+
+		void RaiseSelectorBranchPins(
+			const UNiagaraNode* Node,
+			const TMap<const UEdGraphNode*, FString>& NodeIds,
+			TArray<FDslForm>& BodyItems,
+			const FGuid* SkipInputGuid = nullptr)
+		{
+			for (UEdGraphPin* OutPin : Node->Pins)
+			{
+				if (!OutPin || OutPin->Direction != EGPD_Output || IsDynamicAddPin(OutPin)) continue;
+				const FNiagaraTypeDefinition OutType = GetPinNiagaraType(OutPin);
+				const FString OutName = OutPin->PinName.ToString();
+				const FString Prefix = OutName + TEXT(" if ");
+
+				TArray<FDslForm> PinItems;
+				PinItems.Add(FDslForm::MakeSymbol(TEXT("pin")));
+				PinItems.Add(Values::GraphName(OutName));
+				PinItems.Add(FDslForm::MakeSymbol(TEXT(":type")));
+				PinItems.Add(FDslForm::MakeString(TypeDefOrParamMapToName(OutType)));
+
+				for (UEdGraphPin* InPin : Node->Pins)
+				{
+					if (!InPin || InPin->Direction != EGPD_Input || IsDynamicAddPin(InPin)) continue;
+					if (SkipInputGuid && SkipInputGuid->IsValid() && InPin->PersistentGuid == *SkipInputGuid) continue;
+					const FString InPinName = InPin->PinName.ToString();
+					if (!InPinName.StartsWith(Prefix, ESearchCase::CaseSensitive)) continue;
+					const FString Suffix = InPinName.Mid(Prefix.Len());
+
+					if (UEdGraphPin* Src = TraceThroughReroutes(InPin))
+					{
+						PinItems.Add(Values::KeywordName(Suffix));
+						PinItems.Add(FormatPinRef(*Src, NodeIds));
+					}
+					else
+					{
+						FDslForm Lit;
+						if (RaisePinDefaultLiteral(*InPin, Lit))
+						{
+							PinItems.Add(Values::KeywordName(Suffix));
+							PinItems.Add(MoveTemp(Lit));
+						}
+					}
+				}
+				BodyItems.Add(FDslForm::MakeList(MoveTemp(PinItems)));
+			}
 		}
 
 		// Deterministic topological sort of graph nodes (excluding reroutes).
@@ -928,6 +1135,93 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 					BodyItems.Add(FDslForm::MakeList(MoveTemp(PinItems)));
 				}
 			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapForWithContinue"))
+				|| IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapFor")))
+			{
+				const bool bHasContinue = IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapForWithContinue"));
+				BodyItems.Add(Values::GraphName(bHasContinue ? TEXT("MapForContinue") : TEXT("MapFor")));
+				for (UEdGraphPin* Pin : Node->Pins)
+				{
+					if (Pin && Pin->Direction == EGPD_Input && Node->IsParameterMapPin(Pin))
+					{
+						if (UEdGraphPin* Src = TraceThroughReroutes(Pin))
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":in")));
+							BodyItems.Add(FormatPinRef(*Src, NodeIds));
+						}
+						break;
+					}
+				}
+				if (UEdGraphPin* IterPin = Node->FindPin(TEXT("Iteration Count"), EGPD_Input))
+				{
+					if (UEdGraphPin* Src = TraceThroughReroutes(IterPin))
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":iterations")));
+						BodyItems.Add(FormatPinRef(*Src, NodeIds));
+					}
+					else
+					{
+						FDslForm LitForm;
+						if (RaisePinDefaultLiteral(*IterPin, LitForm))
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":iterations")));
+							BodyItems.Add(MoveTemp(LitForm));
+						}
+					}
+				}
+				if (bHasContinue)
+				{
+					if (UEdGraphPin* ContPin = Node->FindPin(TEXT("Iteration Enabled"), EGPD_Input))
+					{
+						if (UEdGraphPin* Src = TraceThroughReroutes(ContPin))
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":continue")));
+							BodyItems.Add(FormatPinRef(*Src, NodeIds));
+						}
+						else
+						{
+							FDslForm LitForm;
+							if (RaisePinDefaultLiteral(*ContPin, LitForm))
+							{
+								BodyItems.Add(FDslForm::MakeSymbol(TEXT(":continue")));
+								BodyItems.Add(MoveTemp(LitForm));
+							}
+						}
+					}
+				}
+				for (UEdGraphPin* Pin : Node->Pins)
+				{
+					if (!Pin || Pin->Direction != EGPD_Input || IsDynamicAddPin(Pin) || Node->IsParameterMapPin(Pin)) continue;
+					if (Pin->PinName == FName(TEXT("Iteration Count")) || (bHasContinue && Pin->PinName == FName(TEXT("Iteration Enabled")))) continue;
+
+					const FNiagaraTypeDefinition PinType = GetPinNiagaraType(Pin);
+					TArray<FDslForm> PinItems;
+					PinItems.Add(FDslForm::MakeSymbol(TEXT("pin")));
+					PinItems.Add(Values::GraphName(Pin->PinName.ToString()));
+					PinItems.Add(FDslForm::MakeSymbol(TEXT(":type")));
+					PinItems.Add(FDslForm::MakeString(TypeDefOrParamMapToName(PinType)));
+
+					if (UEdGraphPin* Src = TraceThroughReroutes(Pin))
+					{
+						PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+						PinItems.Add(FormatPinRef(*Src, NodeIds));
+					}
+					else
+					{
+						FDslForm LitForm;
+						if (RaisePinDefaultLiteral(*Pin, LitForm))
+						{
+							PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+							PinItems.Add(MoveTemp(LitForm));
+						}
+					}
+					BodyItems.Add(FDslForm::MakeList(MoveTemp(PinItems)));
+				}
+			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapForIndex")))
+			{
+				BodyItems.Add(Values::GraphName(TEXT("MapForIndex")));
+			}
 			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeParameterMapSet")))
 			{
 				BodyItems.Add(Values::GraphName(TEXT("MapSet")));
@@ -1417,6 +1711,331 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 						}
 					}
 					BodyItems.Add(FDslForm::MakeList(MoveTemp(PinItems)));
+				}
+			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeSelect")))
+			{
+				BodyItems.Add(Values::GraphName(TEXT("Select")));
+				FNiagaraTypeDefinition SelectorType = FNiagaraTypeDefinition::GetIntDef();
+				if (const FStructProperty* SelTypeProp = FindFProperty<FStructProperty>(Node->GetClass(), TEXT("SelectorPinType")))
+				{
+					SelectorType = *SelTypeProp->ContainerPtrToValuePtr<FNiagaraTypeDefinition>(Node);
+				}
+				FGuid SelectorGuid;
+				if (const FStructProperty* SelGuidProp = FindFProperty<FStructProperty>(Node->GetClass(), TEXT("SelectorPinGuid")))
+				{
+					SelectorGuid = *SelGuidProp->ContainerPtrToValuePtr<FGuid>(Node);
+				}
+				int32 NumOptions = 2;
+				if (const FIntProperty* NumOptProp = FindFProperty<FIntProperty>(Node->GetClass(), TEXT("NumOptionsPerVariable")))
+				{
+					NumOptions = NumOptProp->GetPropertyValue_InContainer(Node);
+				}
+
+				if (SelectorType.IsValid())
+				{
+					BodyItems.Add(FDslForm::MakeSymbol(TEXT(":type")));
+					BodyItems.Add(FDslForm::MakeString(TypeDefOrParamMapToName(SelectorType)));
+				}
+				if (SelectorType == FNiagaraTypeDefinition::GetIntDef() && NumOptions != 2)
+				{
+					BodyItems.Add(FDslForm::MakeSymbol(TEXT(":options")));
+					BodyItems.Add(FDslForm::MakeInt(NumOptions));
+				}
+
+				UEdGraphPin* SelPin = SelectorGuid.IsValid() ? Node->GetPinByPersistentGuid(SelectorGuid) : nullptr;
+				if (!SelPin)
+				{
+					SelPin = Node->FindPin(TEXT("Selector"), EGPD_Input);
+				}
+				if (SelPin)
+				{
+					if (UEdGraphPin* Src = TraceThroughReroutes(SelPin))
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":selector")));
+						BodyItems.Add(FormatPinRef(*Src, NodeIds));
+					}
+					else
+					{
+						FDslForm Lit;
+						if (RaisePinDefaultLiteral(*SelPin, Lit))
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":selector")));
+							BodyItems.Add(MoveTemp(Lit));
+						}
+					}
+				}
+				RaiseSelectorBranchPins(Node, NodeIds, BodyItems, &SelectorGuid);
+			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeUsageSelector")))
+			{
+				BodyItems.Add(Values::GraphName(TEXT("UsageSelector")));
+				RaiseSelectorBranchPins(Node, NodeIds, BodyItems);
+			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeSimTargetSelector")))
+			{
+				BodyItems.Add(Values::GraphName(TEXT("SimTargetSelector")));
+				RaiseSelectorBranchPins(Node, NodeIds, BodyItems);
+			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeConvert")))
+			{
+				BodyItems.Add(Values::GraphName(TEXT("Convert")));
+				TMap<FGuid, const UEdGraphPin*> PinById;
+				for (const UEdGraphPin* Pin : Node->Pins)
+				{
+					if (!Pin || IsDynamicAddPin(Pin)) continue;
+					PinById.Add(Pin->PinId, Pin);
+
+					const FNiagaraTypeDefinition PinType = GetPinNiagaraType(Pin);
+					TArray<FDslForm> PinItems;
+					PinItems.Add(FDslForm::MakeSymbol(TEXT("pin")));
+					PinItems.Add(Values::GraphName(Pin->PinName.ToString()));
+					PinItems.Add(FDslForm::MakeSymbol(TEXT(":dir")));
+					PinItems.Add(FDslForm::MakeString(Pin->Direction == EGPD_Input ? TEXT("in") : TEXT("out")));
+					PinItems.Add(FDslForm::MakeSymbol(TEXT(":type")));
+					PinItems.Add(FDslForm::MakeString(TypeDefOrParamMapToName(PinType)));
+					if (Pin->Direction == EGPD_Input)
+					{
+						if (UEdGraphPin* Src = TraceThroughReroutes(const_cast<UEdGraphPin*>(Pin)))
+						{
+							PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+							PinItems.Add(FormatPinRef(*Src, NodeIds));
+						}
+						else
+						{
+							FDslForm LitForm;
+							if (RaisePinDefaultLiteral(*Pin, LitForm))
+							{
+								PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+								PinItems.Add(MoveTemp(LitForm));
+							}
+						}
+					}
+					BodyItems.Add(FDslForm::MakeList(MoveTemp(PinItems)));
+				}
+
+				if (const FArrayProperty* ConnProp = FindFProperty<FArrayProperty>(Node->GetClass(), TEXT("Connections")))
+				{
+					if (const FStructProperty* ElemProp = CastField<FStructProperty>(ConnProp->Inner))
+					{
+						UScriptStruct* ConnStruct = ElemProp->Struct;
+						const FStructProperty* SrcIdProp = FindFProperty<FStructProperty>(ConnStruct, TEXT("SourcePinId"));
+						const FArrayProperty* SrcPathProp = FindFProperty<FArrayProperty>(ConnStruct, TEXT("SourcePath"));
+						const FStructProperty* DstIdProp = FindFProperty<FStructProperty>(ConnStruct, TEXT("DestinationPinId"));
+						const FArrayProperty* DstPathProp = FindFProperty<FArrayProperty>(ConnStruct, TEXT("DestinationPath"));
+
+						if (SrcIdProp && SrcPathProp && DstIdProp && DstPathProp)
+						{
+							FScriptArrayHelper_InContainer ArrHelper(ConnProp, Node);
+							for (int32 i = 0; i < ArrHelper.Num(); ++i)
+							{
+								const void* ElemPtr = ArrHelper.GetRawPtr(i);
+								const FGuid SrcId = *SrcIdProp->ContainerPtrToValuePtr<FGuid>(ElemPtr);
+								const FGuid DstId = *DstIdProp->ContainerPtrToValuePtr<FGuid>(ElemPtr);
+								const UEdGraphPin* const* SrcPinPtr = PinById.Find(SrcId);
+								const UEdGraphPin* const* DstPinPtr = PinById.Find(DstId);
+								if (!SrcPinPtr || !DstPinPtr) continue;
+
+								const TArray<FName>& SrcPath = *SrcPathProp->ContainerPtrToValuePtr<TArray<FName>>(ElemPtr);
+								const TArray<FName>& DstPath = *DstPathProp->ContainerPtrToValuePtr<TArray<FName>>(ElemPtr);
+
+								FString SrcStr = (*SrcPinPtr)->PinName.ToString();
+								for (const FName& Seg : SrcPath)
+								{
+									if (!Seg.IsNone()) { SrcStr += TEXT(".") + Seg.ToString(); }
+								}
+								FString DstStr = (*DstPinPtr)->PinName.ToString();
+								for (const FName& Seg : DstPath)
+								{
+									if (!Seg.IsNone()) { DstStr += TEXT(".") + Seg.ToString(); }
+								}
+
+								BodyItems.Add(FDslForm::MakeList({
+									FDslForm::MakeSymbol(TEXT("connect")),
+									Values::GraphName(SrcStr),
+									Values::GraphName(DstStr)
+								}));
+							}
+						}
+					}
+				}
+			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeOutputTag")))
+			{
+				BodyItems.Add(Values::GraphName(TEXT("OutputTag")));
+				for (UEdGraphPin* Pin : Node->Pins)
+				{
+					if (Pin && Pin->Direction == EGPD_Input && Node->IsParameterMapPin(Pin))
+					{
+						if (UEdGraphPin* Src = TraceThroughReroutes(Pin))
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":in")));
+							BodyItems.Add(FormatPinRef(*Src, NodeIds));
+						}
+						break;
+					}
+				}
+				if (const FBoolProperty* EdProp = FindFProperty<FBoolProperty>(Node->GetClass(), TEXT("bEditorOnly")))
+				{
+					if (EdProp->GetPropertyValue_InContainer(Node))
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":editor-only")));
+						BodyItems.Add(FDslForm::MakeBool(true));
+					}
+				}
+				if (const FBoolProperty* EmitProp = FindFProperty<FBoolProperty>(Node->GetClass(), TEXT("bEmitMessageOnFailure")))
+				{
+					if (!EmitProp->GetPropertyValue_InContainer(Node))
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":emit-message")));
+						BodyItems.Add(FDslForm::MakeBool(false));
+					}
+				}
+				if (const FProperty* SevProp = FindFProperty<FProperty>(Node->GetClass(), TEXT("FailureSeverity")))
+				{
+					uint8 RawSev = 1;
+					if (const FEnumProperty* EP = CastField<FEnumProperty>(SevProp))
+					{
+						RawSev = static_cast<uint8>(EP->GetUnderlyingProperty()->GetSignedIntPropertyValue(EP->ContainerPtrToValuePtr<void>(Node)));
+					}
+					else if (const FByteProperty* BP = CastField<FByteProperty>(SevProp))
+					{
+						RawSev = BP->GetPropertyValue_InContainer(Node);
+					}
+					if (RawSev != 1)
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":severity")));
+						BodyItems.Add(FDslForm::MakeString(FormatCompileSeverity(RawSev)));
+					}
+				}
+				for (UEdGraphPin* Pin : Node->Pins)
+				{
+					if (!Pin || Pin->Direction != EGPD_Input || IsDynamicAddPin(Pin) || Node->IsParameterMapPin(Pin)) continue;
+					const FNiagaraTypeDefinition PinType = GetPinNiagaraType(Pin);
+					TArray<FDslForm> PinItems;
+					PinItems.Add(FDslForm::MakeSymbol(TEXT("pin")));
+					PinItems.Add(Values::GraphName(Pin->PinName.ToString()));
+					PinItems.Add(FDslForm::MakeSymbol(TEXT(":type")));
+					PinItems.Add(FDslForm::MakeString(TypeDefOrParamMapToName(PinType)));
+					if (UEdGraphPin* Src = TraceThroughReroutes(Pin))
+					{
+						PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+						PinItems.Add(FormatPinRef(*Src, NodeIds));
+					}
+					else
+					{
+						FDslForm LitForm;
+						if (RaisePinDefaultLiteral(*Pin, LitForm))
+						{
+							PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+							PinItems.Add(MoveTemp(LitForm));
+						}
+					}
+					BodyItems.Add(FDslForm::MakeList(MoveTemp(PinItems)));
+				}
+			}
+			else if (IsNodeClassNamed(Node, TEXT("NiagaraNodeReadDataSet"))
+				|| IsNodeClassNamed(Node, TEXT("NiagaraNodeWriteDataSet")))
+			{
+				const bool bIsWrite = IsNodeClassNamed(Node, TEXT("NiagaraNodeWriteDataSet"));
+				BodyItems.Add(Values::GraphName(bIsWrite ? TEXT("WriteDataSet") : TEXT("ReadDataSet")));
+
+				if (UEdGraphPin* InMapPin = Node->FindPin(TEXT("__ParamMapIn"), EGPD_Input))
+				{
+					if (UEdGraphPin* Src = TraceThroughReroutes(InMapPin))
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":in")));
+						BodyItems.Add(FormatPinRef(*Src, NodeIds));
+					}
+				}
+				if (const FStructProperty* DSProp = FindFProperty<FStructProperty>(Node->GetClass(), TEXT("DataSet")))
+				{
+					const FNiagaraDataSetID& DS = *DSProp->ContainerPtrToValuePtr<FNiagaraDataSetID>(Node);
+					if (!DS.Name.IsNone())
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":dataset")));
+						BodyItems.Add(Values::GraphName(DS.Name.ToString()));
+					}
+					if (DS.Type != ENiagaraDataSetType::Event)
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":dataset-type")));
+						BodyItems.Add(FDslForm::MakeString(FormatDataSetType(DS.Type)));
+					}
+				}
+				if (bIsWrite)
+				{
+					if (const FNameProperty* EvProp = FindFProperty<FNameProperty>(Node->GetClass(), TEXT("EventName")))
+					{
+						const FName EvName = EvProp->GetPropertyValue_InContainer(Node);
+						if (!EvName.IsNone())
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":event")));
+							BodyItems.Add(Values::GraphName(EvName.ToString()));
+						}
+					}
+				}
+				if (const FObjectPropertyBase* StructProp = FindFProperty<FObjectPropertyBase>(Node->GetClass(), TEXT("ExternalStructAsset")))
+				{
+					if (const UObject* StructObj = StructProp->GetObjectPropertyValue_InContainer(Node))
+					{
+						BodyItems.Add(FDslForm::MakeSymbol(TEXT(":struct")));
+						BodyItems.Add(FDslForm::MakeString(StructObj->GetPathName()));
+					}
+				}
+				if (bIsWrite)
+				{
+					if (UEdGraphPin* CondPin = Node->FindPin(TEXT("__Condition"), EGPD_Input))
+					{
+						if (UEdGraphPin* Src = TraceThroughReroutes(CondPin))
+						{
+							BodyItems.Add(FDslForm::MakeSymbol(TEXT(":condition")));
+							BodyItems.Add(FormatPinRef(*Src, NodeIds));
+						}
+						else if (!CondPin->DefaultValue.IsEmpty() && !CondPin->DefaultValue.Equals(TEXT("true"), ESearchCase::IgnoreCase))
+						{
+							FDslForm LitForm;
+							if (RaisePinDefaultLiteral(*CondPin, LitForm))
+							{
+								BodyItems.Add(FDslForm::MakeSymbol(TEXT(":condition")));
+								BodyItems.Add(MoveTemp(LitForm));
+							}
+						}
+					}
+				}
+
+				if (const FArrayProperty* VarsProp = FindFProperty<FArrayProperty>(Node->GetClass(), TEXT("Variables")))
+				{
+					const TArray<FNiagaraVariable>& Vars = *VarsProp->ContainerPtrToValuePtr<TArray<FNiagaraVariable>>(Node);
+					for (const FNiagaraVariable& Var : Vars)
+					{
+						TArray<FDslForm> PinItems;
+						PinItems.Add(FDslForm::MakeSymbol(TEXT("pin")));
+						PinItems.Add(Values::GraphName(Var.GetName().ToString()));
+						PinItems.Add(FDslForm::MakeSymbol(TEXT(":type")));
+						PinItems.Add(FDslForm::MakeString(TypeDefOrParamMapToName(Var.GetType())));
+
+						if (bIsWrite)
+						{
+							if (UEdGraphPin* InPin = Node->FindPin(Var.GetName(), EGPD_Input))
+							{
+								if (UEdGraphPin* Src = TraceThroughReroutes(InPin))
+								{
+									PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+									PinItems.Add(FormatPinRef(*Src, NodeIds));
+								}
+								else
+								{
+									FDslForm LitForm;
+									if (RaisePinDefaultLiteral(*InPin, LitForm))
+									{
+										PinItems.Add(FDslForm::MakeSymbol(TEXT(":value")));
+										PinItems.Add(MoveTemp(LitForm));
+									}
+								}
+							}
+						}
+						BodyItems.Add(FDslForm::MakeList(MoveTemp(PinItems)));
+					}
 				}
 			}
 			else
@@ -2498,10 +3117,671 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				SwitchNode->MarkNodeRequiresSynchronization(TEXT("NiagaraDslStaticSwitch"), true);
 				NodesById.Add(NodeId, SwitchNode);
 			}
+			else if (NodeKind.Equals(TEXT("Select"), ESearchCase::CaseSensitive)
+				|| NodeKind.Equals(TEXT("UsageSelector"), ESearchCase::CaseSensitive)
+				|| NodeKind.Equals(TEXT("SimTargetSelector"), ESearchCase::CaseSensitive))
+			{
+				const bool bIsSelect = NodeKind.Equals(TEXT("Select"), ESearchCase::CaseSensitive);
+				const TCHAR* ClassShortName = bIsSelect ? TEXT("NiagaraNodeSelect")
+					: (NodeKind.Equals(TEXT("SimTargetSelector"), ESearchCase::CaseSensitive)
+						? TEXT("NiagaraNodeSimTargetSelector") : TEXT("NiagaraNodeUsageSelector"));
+
+				UClass* SelClass = FindNiagaraEditorNodeClass(ClassShortName);
+				if (!SelClass)
+				{
+					OutError = FGraphDslError::Make(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal,
+						FString::Printf(TEXT("Could not find U%s class."), ClassShortName));
+					return false;
+				}
+				UNiagaraNode* SelNode = NewObject<UNiagaraNode>(Graph, SelClass, NAME_None, RF_Transactional);
+				Graph->AddNode(SelNode, false, false);
+				SelNode->CreateNewGuid();
+				SelNode->PostPlacedNewNode();
+
+				FNiagaraTypeDefinition SelectorType = FNiagaraTypeDefinition::GetIntDef();
+				int32 NumOptions = 2;
+				const FDslForm* SelectorForm = nullptr;
+
+				int32 ItemIdx = 1;
+				while (ItemIdx < Spec.Items.Num() && Spec.Items[ItemIdx].IsKeyword())
+				{
+					if (ItemIdx + 1 >= Spec.Items.Num()) break;
+					const FString Key = Spec.Items[ItemIdx].KeywordBody();
+					const FDslForm& Val = Spec.Items[ItemIdx + 1];
+					ItemIdx += 2;
+
+					if (bIsSelect && Key == TEXT("type"))
+					{
+						FString TypeErr;
+						if (!TypeNameOrParamMap(Val.StringValue, SelectorType, TypeErr))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs, TypeErr, FString(), Val.Line);
+							return false;
+						}
+					}
+					else if (bIsSelect && Key == TEXT("options") && Val.Kind == EDslFormKind::Int)
+					{
+						NumOptions = FMath::Max(2, static_cast<int32>(Val.IntValue));
+					}
+					else if (bIsSelect && Key == TEXT("selector"))
+					{
+						SelectorForm = &Val;
+					}
+				}
+
+				struct FSelOutSpec
+				{
+					FNiagaraVariable Var;
+					TArray<TPair<FString, const FDslForm*>> Cases;
+				};
+				TArray<FSelOutSpec> OutSpecs;
+				for (; ItemIdx < Spec.Items.Num(); ++ItemIdx)
+				{
+					const FDslForm& PinForm = Spec.Items[ItemIdx];
+					if (!IsListForm(PinForm) || !PinForm.Head().Equals(TEXT("pin"), ESearchCase::CaseSensitive) || PinForm.Items.Num() < 2 || !IsSymbolForm(PinForm.Items[1])) continue;
+					TArray<TPair<FString, const FDslForm*>> Pairs;
+					if (!Values::ParseKeywordPairs(PinForm, 2, Pairs)) continue;
+					FString PinTypeStr = TEXT("Float");
+					FSelOutSpec OS;
+					for (const auto& P : Pairs)
+					{
+						if (P.Key == TEXT("type")) PinTypeStr = P.Value->StringValue;
+						else OS.Cases.Add(P);
+					}
+					FNiagaraTypeDefinition OutType;
+					FString TypeErr;
+					if (!TypeNameOrParamMap(PinTypeStr, OutType, TypeErr))
+					{
+						OutError = FGraphDslError::Make(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs, TypeErr, FString(), PinForm.Line);
+						return false;
+					}
+					OS.Var = FNiagaraVariable(OutType, FName(*PinForm.Items[1].StringValue));
+					OutSpecs.Add(MoveTemp(OS));
+				}
+
+				if (bIsSelect)
+				{
+					if (FStructProperty* SelTypeProp = FindFProperty<FStructProperty>(SelClass, TEXT("SelectorPinType")))
+					{
+						*SelTypeProp->ContainerPtrToValuePtr<FNiagaraTypeDefinition>(SelNode) = SelectorType;
+					}
+					if (FStructProperty* SelGuidProp = FindFProperty<FStructProperty>(SelClass, TEXT("SelectorPinGuid")))
+					{
+						FGuid& G = *SelGuidProp->ContainerPtrToValuePtr<FGuid>(SelNode);
+						if (!G.IsValid()) { G = FGuid::NewGuid(); }
+					}
+					if (SelectorType == FNiagaraTypeDefinition::GetIntDef())
+					{
+						if (FIntProperty* NumOptProp = FindFProperty<FIntProperty>(SelClass, TEXT("NumOptionsPerVariable")))
+						{
+							NumOptProp->SetPropertyValue_InContainer(SelNode, NumOptions);
+						}
+					}
+				}
+
+				if (FArrayProperty* OutVarsProp = FindFProperty<FArrayProperty>(SelClass, TEXT("OutputVars")))
+				{
+					TArray<FNiagaraVariable>* OutVarsPtr = OutVarsProp->ContainerPtrToValuePtr<TArray<FNiagaraVariable>>(SelNode);
+					OutVarsPtr->Reset();
+					for (const FSelOutSpec& OS : OutSpecs) { OutVarsPtr->Add(OS.Var); }
+				}
+				if (FArrayProperty* OutGuidsProp = FindFProperty<FArrayProperty>(SelClass, TEXT("OutputVarGuids")))
+				{
+					TArray<FGuid>* OutGuidsPtr = OutGuidsProp->ContainerPtrToValuePtr<TArray<FGuid>>(SelNode);
+					OutGuidsPtr->Reset();
+					for (int32 i = 0; i < OutSpecs.Num(); ++i) { OutGuidsPtr->Add(FGuid::NewGuid()); }
+				}
+
+				SelNode->AllocateDefaultPins();
+
+				if (bIsSelect && SelectorForm)
+				{
+					UEdGraphPin* SelPin = SelNode->FindPin(TEXT("Selector"), EGPD_Input);
+					if (SelPin)
+					{
+						PendingWires.Add({ SelPin, SelectorForm, SelectorForm->Line });
+					}
+				}
+
+				for (const FSelOutSpec& OS : OutSpecs)
+				{
+					const FString OutName = OS.Var.GetName().ToString();
+					for (const auto& CasePair : OS.Cases)
+					{
+						const FString ExpectedPinName = FString::Printf(TEXT("%s if %s"), *OutName, *CasePair.Key);
+						UEdGraphPin* CasePin = SelNode->FindPin(*ExpectedPinName, EGPD_Input);
+						if (!CasePin)
+						{
+							for (UEdGraphPin* P : SelNode->Pins)
+							{
+								if (P && P->Direction == EGPD_Input && P->PinName.ToString().Equals(ExpectedPinName, ESearchCase::IgnoreCase))
+								{
+									CasePin = P;
+									break;
+								}
+							}
+						}
+						if (!CasePin)
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::UnknownInput, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Unknown %s branch ':%s' for output '%s'."), *NodeKind, *CasePair.Key, *OutName), FString(), CasePair.Value->Line);
+							return false;
+						}
+						PendingWires.Add({ CasePin, CasePair.Value, CasePair.Value->Line });
+					}
+				}
+
+				SelNode->MarkNodeRequiresSynchronization(TEXT("NiagaraDslSelector"), true);
+				NodesById.Add(NodeId, SelNode);
+			}
+			else if (NodeKind.Equals(TEXT("Convert"), ESearchCase::CaseSensitive))
+			{
+				UClass* ConvClass = FindNiagaraEditorNodeClass(TEXT("NiagaraNodeConvert"));
+				if (!ConvClass)
+				{
+					OutError = FGraphDslError::Make(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal, TEXT("Could not find UNiagaraNodeConvert class."));
+					return false;
+				}
+				UNiagaraNode* ConvNode = NewObject<UNiagaraNode>(Graph, ConvClass, NAME_None, RF_Transactional);
+				Graph->AddNode(ConvNode, false, false);
+				ConvNode->CreateNewGuid();
+				ConvNode->PostPlacedNewNode();
+				ConvNode->AllocateDefaultPins();
+
+				TMap<FString, UEdGraphPin*> InPinsByName;
+				TMap<FString, UEdGraphPin*> OutPinsByName;
+				TArray<TPair<FString, FString>> PendingConns;
+				TArray<int32> PendingConnLines;
+
+				for (int32 ItemIdx = 1; ItemIdx < Spec.Items.Num(); ++ItemIdx)
+				{
+					const FDslForm& Entry = Spec.Items[ItemIdx];
+					if (!IsListForm(Entry) || Entry.Items.IsEmpty()) continue;
+
+					if (Entry.Head().Equals(TEXT("pin"), ESearchCase::CaseSensitive))
+					{
+						if (Entry.Items.Num() < 2 || !IsSymbolForm(Entry.Items[1]))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+								TEXT("Convert expects (pin `Name` :dir \"in\"|\"out\" :type \"Type\" [:value ...])."), FString(), Entry.Line);
+							return false;
+						}
+						TArray<TPair<FString, const FDslForm*>> Pairs;
+						if (!Values::ParseKeywordPairs(Entry, 2, Pairs))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse, TEXT("Malformed Convert (pin ...)."), FString(), Entry.Line);
+							return false;
+						}
+						FString DirStr = TEXT("in");
+						FString TypeStr = TEXT("Float");
+						const FDslForm* ValForm = nullptr;
+						for (const auto& P : Pairs)
+						{
+							if (P.Key == TEXT("dir")) DirStr = P.Value->StringValue;
+							else if (P.Key == TEXT("type")) TypeStr = P.Value->StringValue;
+							else if (P.Key == TEXT("value")) ValForm = P.Value;
+						}
+						FNiagaraTypeDefinition PinType;
+						FString TypeErr;
+						if (!TypeNameOrParamMap(TypeStr, PinType, TypeErr))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs, TypeErr, FString(), Entry.Line);
+							return false;
+						}
+						const FString PinName = Entry.Items[1].StringValue;
+						const EEdGraphPinDirection Dir = DirStr.Equals(TEXT("out"), ESearchCase::IgnoreCase) ? EGPD_Output : EGPD_Input;
+						UEdGraphPin* NewPin = CreateDynamicPinBeforeAddPin(ConvNode, Dir, PinType, FName(*PinName));
+						if (!NewPin)
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::Internal,
+								FString::Printf(TEXT("Failed to create Convert pin '%s'."), *PinName), FString(), Entry.Line);
+							return false;
+						}
+						if (Dir == EGPD_Input)
+						{
+							InPinsByName.Add(PinName, NewPin);
+							if (ValForm)
+							{
+								PendingWires.Add({ NewPin, ValForm, ValForm->Line });
+							}
+						}
+						else
+						{
+							OutPinsByName.Add(PinName, NewPin);
+						}
+					}
+					else if (Entry.Head().Equals(TEXT("connect"), ESearchCase::CaseSensitive))
+					{
+						if (Entry.Items.Num() != 3 || !IsSymbolForm(Entry.Items[1]) || !IsSymbolForm(Entry.Items[2]))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::Parse,
+								TEXT("Convert expects (connect `SrcPin[.Field]` `DstPin[.Field]`)."), FString(), Entry.Line);
+							return false;
+						}
+						PendingConns.Add(TPair<FString, FString>(Entry.Items[1].StringValue, Entry.Items[2].StringValue));
+						PendingConnLines.Add(Entry.Line);
+					}
+				}
+
+				if (FArrayProperty* ConnProp = FindFProperty<FArrayProperty>(ConvClass, TEXT("Connections")))
+				{
+					if (const FStructProperty* ElemProp = CastField<FStructProperty>(ConnProp->Inner))
+					{
+						UScriptStruct* ConnStruct = ElemProp->Struct;
+						FStructProperty* SrcIdProp = FindFProperty<FStructProperty>(ConnStruct, TEXT("SourcePinId"));
+						FArrayProperty* SrcPathProp = FindFProperty<FArrayProperty>(ConnStruct, TEXT("SourcePath"));
+						FStructProperty* DstIdProp = FindFProperty<FStructProperty>(ConnStruct, TEXT("DestinationPinId"));
+						FArrayProperty* DstPathProp = FindFProperty<FArrayProperty>(ConnStruct, TEXT("DestinationPath"));
+
+						if (SrcIdProp && SrcPathProp && DstIdProp && DstPathProp)
+						{
+							FScriptArrayHelper_InContainer ArrHelper(ConnProp, ConvNode);
+							ArrHelper.EmptyValues();
+							for (int32 i = 0; i < PendingConns.Num(); ++i)
+							{
+								UEdGraphPin* SrcPin = nullptr;
+								UEdGraphPin* DstPin = nullptr;
+								TArray<FName> SrcPath, DstPath;
+								if (!ParseConvertEndpoint(PendingConns[i].Key, InPinsByName, SrcPin, SrcPath))
+								{
+									OutError = FGraphDslError::Make(ErrorCodes::UnknownInput, EGraphDslErrorKind::BadArgs,
+										FString::Printf(TEXT("Unknown Convert source endpoint '%s'."), *PendingConns[i].Key), FString(), PendingConnLines[i]);
+									return false;
+								}
+								if (!ParseConvertEndpoint(PendingConns[i].Value, OutPinsByName, DstPin, DstPath))
+								{
+									OutError = FGraphDslError::Make(ErrorCodes::UnknownInput, EGraphDslErrorKind::BadArgs,
+										FString::Printf(TEXT("Unknown Convert destination endpoint '%s'."), *PendingConns[i].Value), FString(), PendingConnLines[i]);
+									return false;
+								}
+								const int32 NewIdx = ArrHelper.AddValue();
+								void* ElemPtr = ArrHelper.GetRawPtr(NewIdx);
+								*SrcIdProp->ContainerPtrToValuePtr<FGuid>(ElemPtr) = SrcPin->PinId;
+								*SrcPathProp->ContainerPtrToValuePtr<TArray<FName>>(ElemPtr) = MoveTemp(SrcPath);
+								*DstIdProp->ContainerPtrToValuePtr<FGuid>(ElemPtr) = DstPin->PinId;
+								*DstPathProp->ContainerPtrToValuePtr<TArray<FName>>(ElemPtr) = MoveTemp(DstPath);
+							}
+						}
+					}
+				}
+
+				NodesById.Add(NodeId, ConvNode);
+			}
+			else if (NodeKind.Equals(TEXT("OutputTag"), ESearchCase::CaseSensitive))
+			{
+				UClass* TagClass = FindNiagaraEditorNodeClass(TEXT("NiagaraNodeOutputTag"));
+				if (!TagClass)
+				{
+					OutError = FGraphDslError::Make(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal, TEXT("Could not find UNiagaraNodeOutputTag class."));
+					return false;
+				}
+				UNiagaraNode* TagNode = NewObject<UNiagaraNode>(Graph, TagClass, NAME_None, RF_Transactional);
+				Graph->AddNode(TagNode, false, false);
+				TagNode->CreateNewGuid();
+				TagNode->PostPlacedNewNode();
+
+				const FDslForm* InMapRef = nullptr;
+				int32 ItemIdx = 1;
+				while (ItemIdx < Spec.Items.Num() && Spec.Items[ItemIdx].IsKeyword())
+				{
+					if (ItemIdx + 1 >= Spec.Items.Num()) break;
+					const FString Key = Spec.Items[ItemIdx].KeywordBody();
+					const FDslForm& Val = Spec.Items[ItemIdx + 1];
+					ItemIdx += 2;
+
+					if (Key == TEXT("in")) { InMapRef = &Val; }
+					else if (Key == TEXT("editor-only") && Val.Kind == EDslFormKind::Bool)
+					{
+						if (FBoolProperty* P = FindFProperty<FBoolProperty>(TagClass, TEXT("bEditorOnly")))
+						{
+							P->SetPropertyValue_InContainer(TagNode, Val.bBoolValue);
+						}
+					}
+					else if (Key == TEXT("emit-message") && Val.Kind == EDslFormKind::Bool)
+					{
+						if (FBoolProperty* P = FindFProperty<FBoolProperty>(TagClass, TEXT("bEmitMessageOnFailure")))
+						{
+							P->SetPropertyValue_InContainer(TagNode, Val.bBoolValue);
+						}
+					}
+					else if (Key == TEXT("severity"))
+					{
+						uint8 SevVal = 1;
+						if (!ParseCompileSeverity(Val.StringValue, SevVal))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Invalid OutputTag :severity '%s' (expected Log|Display|Warning|Error)."), *Val.StringValue), FString(), Val.Line);
+							return false;
+						}
+						if (FProperty* SevProp = FindFProperty<FProperty>(TagClass, TEXT("FailureSeverity")))
+						{
+							if (FEnumProperty* EP = CastField<FEnumProperty>(SevProp))
+							{
+								EP->GetUnderlyingProperty()->SetIntPropertyValue(EP->ContainerPtrToValuePtr<void>(TagNode), static_cast<int64>(SevVal));
+							}
+							else if (FByteProperty* BP = CastField<FByteProperty>(SevProp))
+							{
+								BP->SetPropertyValue_InContainer(TagNode, SevVal);
+							}
+						}
+					}
+				}
+
+				TagNode->AllocateDefaultPins();
+				if (InMapRef)
+				{
+					for (UEdGraphPin* Pin : TagNode->Pins)
+					{
+						if (Pin && Pin->Direction == EGPD_Input && TagNode->IsParameterMapPin(Pin))
+						{
+							PendingWires.Add({ Pin, InMapRef, InMapRef->Line });
+							break;
+						}
+					}
+				}
+				for (; ItemIdx < Spec.Items.Num(); ++ItemIdx)
+				{
+					const FDslForm& PinForm = Spec.Items[ItemIdx];
+					if (!IsListForm(PinForm) || !PinForm.Head().Equals(TEXT("pin"), ESearchCase::CaseSensitive) || PinForm.Items.Num() < 2 || !IsSymbolForm(PinForm.Items[1])) continue;
+					TArray<TPair<FString, const FDslForm*>> Pairs;
+					if (!Values::ParseKeywordPairs(PinForm, 2, Pairs)) continue;
+					FString TypeStr = TEXT("Float");
+					const FDslForm* ValForm = nullptr;
+					for (const auto& P : Pairs)
+					{
+						if (P.Key == TEXT("type")) TypeStr = P.Value->StringValue;
+						else if (P.Key == TEXT("value")) ValForm = P.Value;
+					}
+					FNiagaraTypeDefinition PinType;
+					FString TypeErr;
+					if (!TypeNameOrParamMap(TypeStr, PinType, TypeErr))
+					{
+						OutError = FGraphDslError::Make(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs, TypeErr, FString(), PinForm.Line);
+						return false;
+					}
+					UEdGraphPin* NewPin = CreateDynamicPinBeforeAddPin(TagNode, EGPD_Input, PinType, FName(*PinForm.Items[1].StringValue));
+					if (NewPin && ValForm)
+					{
+						PendingWires.Add({ NewPin, ValForm, ValForm->Line });
+					}
+				}
+				NodesById.Add(NodeId, TagNode);
+			}
+			else if (NodeKind.Equals(TEXT("MapFor"), ESearchCase::CaseSensitive)
+				|| NodeKind.Equals(TEXT("MapForContinue"), ESearchCase::CaseSensitive))
+			{
+				const bool bHasContinue = NodeKind.Equals(TEXT("MapForContinue"), ESearchCase::CaseSensitive);
+				const TCHAR* ClassShortName = bHasContinue ? TEXT("NiagaraNodeParameterMapForWithContinue") : TEXT("NiagaraNodeParameterMapFor");
+				UClass* ForClass = FindNiagaraEditorNodeClass(ClassShortName);
+				if (!ForClass)
+				{
+					OutError = FGraphDslError::Make(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal,
+						FString::Printf(TEXT("Could not find U%s class."), ClassShortName));
+					return false;
+				}
+				UNiagaraNode* ForNode = NewObject<UNiagaraNode>(Graph, ForClass, NAME_None, RF_Transactional);
+				Graph->AddNode(ForNode, false, false);
+				ForNode->CreateNewGuid();
+				ForNode->PostPlacedNewNode();
+				ForNode->AllocateDefaultPins();
+
+				const FDslForm* InMapRef = nullptr;
+				const FDslForm* IterForm = nullptr;
+				const FDslForm* ContForm = nullptr;
+				int32 ItemIdx = 1;
+				while (ItemIdx < Spec.Items.Num() && Spec.Items[ItemIdx].IsKeyword())
+				{
+					if (ItemIdx + 1 >= Spec.Items.Num()) break;
+					const FString Key = Spec.Items[ItemIdx].KeywordBody();
+					const FDslForm& Val = Spec.Items[ItemIdx + 1];
+					ItemIdx += 2;
+					if (Key == TEXT("in")) InMapRef = &Val;
+					else if (Key == TEXT("iterations")) IterForm = &Val;
+					else if (bHasContinue && Key == TEXT("continue")) ContForm = &Val;
+				}
+
+				if (InMapRef)
+				{
+					for (UEdGraphPin* Pin : ForNode->Pins)
+					{
+						if (Pin && Pin->Direction == EGPD_Input && ForNode->IsParameterMapPin(Pin))
+						{
+							PendingWires.Add({ Pin, InMapRef, InMapRef->Line });
+							break;
+						}
+					}
+				}
+				if (IterForm)
+				{
+					if (UEdGraphPin* IterPin = ForNode->FindPin(TEXT("Iteration Count"), EGPD_Input))
+					{
+						PendingWires.Add({ IterPin, IterForm, IterForm->Line });
+					}
+				}
+				if (bHasContinue && ContForm)
+				{
+					if (UEdGraphPin* ContPin = ForNode->FindPin(TEXT("Iteration Enabled"), EGPD_Input))
+					{
+						PendingWires.Add({ ContPin, ContForm, ContForm->Line });
+					}
+				}
+
+				for (; ItemIdx < Spec.Items.Num(); ++ItemIdx)
+				{
+					const FDslForm& PinForm = Spec.Items[ItemIdx];
+					if (!IsListForm(PinForm) || !PinForm.Head().Equals(TEXT("pin"), ESearchCase::CaseSensitive) || PinForm.Items.Num() < 2 || !IsSymbolForm(PinForm.Items[1])) continue;
+					TArray<TPair<FString, const FDslForm*>> Pairs;
+					if (!Values::ParseKeywordPairs(PinForm, 2, Pairs)) continue;
+					FString TypeStr = TEXT("Float");
+					const FDslForm* ValForm = nullptr;
+					for (const auto& P : Pairs)
+					{
+						if (P.Key == TEXT("type")) TypeStr = P.Value->StringValue;
+						else if (P.Key == TEXT("value")) ValForm = P.Value;
+					}
+					FNiagaraTypeDefinition PinType;
+					FString TypeErr;
+					if (!TypeNameOrParamMap(TypeStr, PinType, TypeErr))
+					{
+						OutError = FGraphDslError::Make(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs, TypeErr, FString(), PinForm.Line);
+						return false;
+					}
+					const FName VarName(*PinForm.Items[1].StringValue);
+					AddVariableToParameterMapNodeCompat(ForNode, /*bCreateInputPin=*/true, FNiagaraVariable(PinType, VarName));
+					if (ValForm)
+					{
+						if (UEdGraphPin* AddedPin = ForNode->FindPin(VarName, EGPD_Input))
+						{
+							PendingWires.Add({ AddedPin, ValForm, ValForm->Line });
+						}
+					}
+				}
+				NodesById.Add(NodeId, ForNode);
+			}
+			else if (NodeKind.Equals(TEXT("MapForIndex"), ESearchCase::CaseSensitive))
+			{
+				UClass* IdxClass = FindNiagaraEditorNodeClass(TEXT("NiagaraNodeParameterMapForIndex"));
+				if (!IdxClass)
+				{
+					OutError = FGraphDslError::Make(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal, TEXT("Could not find UNiagaraNodeParameterMapForIndex class."));
+					return false;
+				}
+				UNiagaraNode* IdxNode = NewObject<UNiagaraNode>(Graph, IdxClass, NAME_None, RF_Transactional);
+				Graph->AddNode(IdxNode, false, false);
+				IdxNode->CreateNewGuid();
+				IdxNode->PostPlacedNewNode();
+				IdxNode->AllocateDefaultPins();
+				NodesById.Add(NodeId, IdxNode);
+			}
+			else if (NodeKind.Equals(TEXT("ReadDataSet"), ESearchCase::CaseSensitive)
+				|| NodeKind.Equals(TEXT("WriteDataSet"), ESearchCase::CaseSensitive))
+			{
+				const bool bIsWrite = NodeKind.Equals(TEXT("WriteDataSet"), ESearchCase::CaseSensitive);
+				const TCHAR* ClassShortName = bIsWrite ? TEXT("NiagaraNodeWriteDataSet") : TEXT("NiagaraNodeReadDataSet");
+				UClass* DSClass = FindNiagaraEditorNodeClass(ClassShortName);
+				if (!DSClass)
+				{
+					OutError = FGraphDslError::Make(ErrorCodes::InvalidAsset, EGraphDslErrorKind::Internal,
+						FString::Printf(TEXT("Could not find U%s class."), ClassShortName));
+					return false;
+				}
+				UNiagaraNode* DSNode = NewObject<UNiagaraNode>(Graph, DSClass, NAME_None, RF_Transactional);
+				Graph->AddNode(DSNode, false, false);
+				DSNode->CreateNewGuid();
+				DSNode->PostPlacedNewNode();
+
+				FNiagaraDataSetID DSId;
+				DSId.Type = ENiagaraDataSetType::Event;
+				FName EventName = NAME_None;
+				const UStruct* StructAsset = nullptr;
+				const FDslForm* InMapRef = nullptr;
+				const FDslForm* CondForm = nullptr;
+
+				int32 ItemIdx = 1;
+				while (ItemIdx < Spec.Items.Num() && Spec.Items[ItemIdx].IsKeyword())
+				{
+					if (ItemIdx + 1 >= Spec.Items.Num()) break;
+					const FString Key = Spec.Items[ItemIdx].KeywordBody();
+					const FDslForm& Val = Spec.Items[ItemIdx + 1];
+					ItemIdx += 2;
+
+					if (Key == TEXT("in")) { InMapRef = &Val; }
+					else if (Key == TEXT("dataset")) { DSId.Name = FName(*Val.StringValue); }
+					else if (Key == TEXT("dataset-type"))
+					{
+						if (!ParseDataSetType(Val.StringValue, DSId.Type))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Invalid :dataset-type '%s' (expected Event|ParticleData|Shared)."), *Val.StringValue), FString(), Val.Line);
+							return false;
+						}
+					}
+					else if (bIsWrite && Key == TEXT("event")) { EventName = FName(*Val.StringValue); }
+					else if (bIsWrite && Key == TEXT("condition")) { CondForm = &Val; }
+					else if (Key == TEXT("struct"))
+					{
+						StructAsset = ResolveDataSetStruct(Val.StringValue);
+						if (!StructAsset)
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Could not resolve payload :struct '%s'."), *Val.StringValue), FString(), Val.Line);
+							return false;
+						}
+					}
+				}
+
+				TArray<FNiagaraVariable> Vars;
+				TArray<FString> FriendlyNames;
+				TArray<TPair<FName, const FDslForm*>> WritePinValues;
+				for (; ItemIdx < Spec.Items.Num(); ++ItemIdx)
+				{
+					const FDslForm& PinForm = Spec.Items[ItemIdx];
+					if (!IsListForm(PinForm) || !PinForm.Head().Equals(TEXT("pin"), ESearchCase::CaseSensitive) || PinForm.Items.Num() < 2 || !IsSymbolForm(PinForm.Items[1])) continue;
+					TArray<TPair<FString, const FDslForm*>> Pairs;
+					if (!Values::ParseKeywordPairs(PinForm, 2, Pairs)) continue;
+					FString TypeStr = TEXT("Float");
+					const FDslForm* ValForm = nullptr;
+					for (const auto& P : Pairs)
+					{
+						if (P.Key == TEXT("type")) TypeStr = P.Value->StringValue;
+						else if (P.Key == TEXT("value")) ValForm = P.Value;
+					}
+					FNiagaraTypeDefinition PinType;
+					FString TypeErr;
+					if (!TypeNameOrParamMap(TypeStr, PinType, TypeErr))
+					{
+						OutError = FGraphDslError::Make(ErrorCodes::InvalidType, EGraphDslErrorKind::BadArgs, TypeErr, FString(), PinForm.Line);
+						return false;
+					}
+					const FName VarName(*PinForm.Items[1].StringValue);
+					Vars.Add(FNiagaraVariable(PinType, VarName));
+					FriendlyNames.Add(VarName.ToString());
+					if (bIsWrite && ValForm)
+					{
+						WritePinValues.Add(TPair<FName, const FDslForm*>(VarName, ValForm));
+					}
+				}
+
+				// Auto-extract fields from :struct if caller omitted explicit (pin ...) entries.
+				if (Vars.IsEmpty() && StructAsset)
+				{
+					for (TFieldIterator<FProperty> PropIt(StructAsset, EFieldIteratorFlags::IncludeSuper); PropIt; ++PropIt)
+					{
+						const FProperty* Prop = *PropIt;
+						if (!Prop || Prop->GetFName() == FName(TEXT("__Condition"))) continue;
+						FNiagaraTypeDefinition PropType;
+						if (PropertyToNiagaraTypeDef(Prop, PropType))
+						{
+							Vars.Add(FNiagaraVariable(PropType, Prop->GetFName()));
+							FriendlyNames.Add(Prop->GetDisplayNameText().ToString());
+						}
+					}
+				}
+				if (DSId.Name.IsNone() && StructAsset)
+				{
+					DSId.Name = StructAsset->GetFName();
+				}
+				if (bIsWrite && EventName.IsNone())
+				{
+					EventName = DSId.Name;
+				}
+
+				if (FStructProperty* DSProp = FindFProperty<FStructProperty>(DSClass, TEXT("DataSet")))
+				{
+					*DSProp->ContainerPtrToValuePtr<FNiagaraDataSetID>(DSNode) = DSId;
+				}
+				if (FArrayProperty* VarsProp = FindFProperty<FArrayProperty>(DSClass, TEXT("Variables")))
+				{
+					*VarsProp->ContainerPtrToValuePtr<TArray<FNiagaraVariable>>(DSNode) = Vars;
+				}
+				if (FArrayProperty* NamesProp = FindFProperty<FArrayProperty>(DSClass, TEXT("VariableFriendlyNames")))
+				{
+					*NamesProp->ContainerPtrToValuePtr<TArray<FString>>(DSNode) = FriendlyNames;
+				}
+				if (StructAsset)
+				{
+					if (FObjectPropertyBase* ExtProp = FindFProperty<FObjectPropertyBase>(DSClass, TEXT("ExternalStructAsset")))
+					{
+						ExtProp->SetObjectPropertyValue_InContainer(DSNode, const_cast<UStruct*>(StructAsset));
+					}
+				}
+				if (bIsWrite)
+				{
+					if (FNameProperty* EvProp = FindFProperty<FNameProperty>(DSClass, TEXT("EventName")))
+					{
+						EvProp->SetPropertyValue_InContainer(DSNode, EventName);
+					}
+				}
+
+				DSNode->AllocateDefaultPins();
+
+				if (InMapRef)
+				{
+					if (UEdGraphPin* InMapPin = DSNode->FindPin(TEXT("__ParamMapIn"), EGPD_Input))
+					{
+						PendingWires.Add({ InMapPin, InMapRef, InMapRef->Line });
+					}
+				}
+				if (bIsWrite && CondForm)
+				{
+					if (UEdGraphPin* CondPin = DSNode->FindPin(TEXT("__Condition"), EGPD_Input))
+					{
+						PendingWires.Add({ CondPin, CondForm, CondForm->Line });
+					}
+				}
+				for (const auto& KV : WritePinValues)
+				{
+					if (UEdGraphPin* InPin = DSNode->FindPin(KV.Key, EGPD_Input))
+					{
+						PendingWires.Add({ InPin, KV.Value, KV.Value->Line });
+					}
+				}
+				NodesById.Add(NodeId, DSNode);
+			}
 			else
 			{
 				OutError = FGraphDslError::Make(ErrorCodes::InvalidForm, EGraphDslErrorKind::BadArgs,
-					FString::Printf(TEXT("Unsupported script node kind '%s'. Supported: Input, MapGet, MapSet, CustomHlsl, Op, FunctionCall, If, StaticSwitch, Output."), *NodeKind),
+					FString::Printf(TEXT("Unsupported script node kind '%s'. Supported: Input, MapGet, MapSet, MapFor, MapForContinue, MapForIndex, CustomHlsl, Op, FunctionCall, If, StaticSwitch, Select, UsageSelector, SimTargetSelector, Convert, OutputTag, ReadDataSet, WriteDataSet, Output."), *NodeKind),
 					FString(), Spec.Line);
 				return false;
 			}
@@ -2584,13 +3864,49 @@ namespace UE::GraphDsl::NiagaraDsl::ScratchPad
 				const FNiagaraTypeDefinition TargetType = GetPinNiagaraType(Wire.TargetPin);
 				FString DefaultStr;
 				FString DefErr;
-				if (!Codec::LowerDefaultValueString(TargetType, *Wire.ValueForm, DefaultStr, DefErr))
+				bool bEncoded = false;
+				if (TargetType.IsEnum() && TargetType.GetEnum())
 				{
-					OutError = FGraphDslError::Make(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
-						FString::Printf(TEXT("Invalid pin value/reference %s for '%s': %s"),
-							*DescribeForm(*Wire.ValueForm), *Wire.TargetPin->PinName.ToString(), *DefErr),
-						FString(), Wire.Line);
-					return false;
+					UEnum* E = TargetType.GetEnum();
+					int32 EnumIdx = INDEX_NONE;
+					if (ParseEnumEntryIndex(E, *Wire.ValueForm, EnumIdx) && EnumIdx != INDEX_NONE)
+					{
+						DefaultStr = E->GetNameStringByIndex(EnumIdx);
+						bEncoded = true;
+					}
+					else
+					{
+						OutError = FGraphDslError::Make(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT("Invalid enum literal %s for '%s'."),
+								*DescribeForm(*Wire.ValueForm), *Wire.TargetPin->PinName.ToString()),
+							FString(), Wire.Line);
+						return false;
+					}
+				}
+				else
+				{
+					TArray<uint8> Bytes;
+					if (Codec::LowerBytesValue(TargetType, *Wire.ValueForm, Bytes, DefErr) && Bytes.Num() > 0)
+					{
+						FNiagaraVariable Var(TargetType, Wire.TargetPin->PinName);
+						Var.AllocateData();
+						if (Var.GetSizeInBytes() == Bytes.Num())
+						{
+							Var.SetData(Bytes.GetData());
+							bEncoded = Schema->TryGetPinDefaultValueFromNiagaraVariable(Var, DefaultStr);
+						}
+					}
+					if (!bEncoded)
+					{
+						if (!Codec::LowerDefaultValueString(TargetType, *Wire.ValueForm, DefaultStr, DefErr))
+						{
+							OutError = FGraphDslError::Make(ErrorCodes::InvalidValue, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("Invalid pin value/reference %s for '%s': %s"),
+									*DescribeForm(*Wire.ValueForm), *Wire.TargetPin->PinName.ToString(), *DefErr),
+								FString(), Wire.Line);
+							return false;
+						}
+					}
 				}
 				Schema->TrySetDefaultValue(*Wire.TargetPin, DefaultStr);
 			}
